@@ -246,8 +246,25 @@
     padding:8px 12px; border-radius:8px; font-size:13.5px;
     display:flex; justify-content:space-between; gap:8px;
   }
-  #lobbyHint { color:var(--muted); font-size:12.5px; max-width:100%; min-height:16px; }
+  #lobbyHint { color:var(--muted); font-size:12px; line-height:1.35; max-width:100%; min-height:15px; }
   #customError { color:var(--danger); font-size:13px; min-height:16px; }
+
+  /* Compact lobby */
+  #customLobbyScreen { gap:8px; padding-top:max(16px, env(safe-area-inset-top)); padding-bottom:max(16px, env(safe-area-inset-bottom)); }
+  #customLobbyScreen h1 { font-size:clamp(20px, 5.5vw, 24px); }
+  .screenPanel.lobbyPanel { width:min(100%, 360px); padding:14px 14px 13px; gap:8px; }
+  .lobbyPanel #lobbyCodeDisplay { padding:8px 10px; border-radius:10px; font-size:clamp(22px, 6.5vw, 28px); letter-spacing:clamp(4px, 1.6vw, 6px); }
+  .lobbyPanel #lobbyPlayerList { gap:4px; }
+  .lobbyPanel .lobbyPlayerRow { padding:5px 10px; font-size:12.5px; border-radius:7px; }
+  .lobbyActions { display:flex; gap:8px; width:100%; margin-top:2px; }
+  .lobbyActions button {
+    flex:1 1 0; width:auto; min-width:0; min-height:40px; padding:9px 10px;
+    font-size:12px; letter-spacing:.7px; border-radius:9px;
+  }
+  @media (max-width:640px) {
+    .screenPanel.lobbyPanel { padding:12px 12px 11px; gap:7px; }
+    .lobbyPanel #lobbyCodeDisplay { padding:7px 8px; }
+  }
 
   .mapLabel { color:var(--gold); font-size:11px; letter-spacing:1.5px; text-transform:uppercase; font-family:'Cinzel', serif; }
   .mapRow { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; max-width:100%; }
@@ -409,12 +426,14 @@
 
 <div id="customLobbyScreen">
   <h1>Match Lobby</h1>
-  <div class="menuPanel screenPanel">
+  <div class="menuPanel screenPanel lobbyPanel">
   <div id="lobbyCodeDisplay"></div>
   <div id="lobbyPlayerList"></div>
   <div id="lobbyHint"></div>
-  <button id="startCustomBtn">Start Match</button>
-  <button id="leaveLobbyBtn" class="secondary">Leave Lobby</button>
+  <div class="lobbyActions">
+    <button id="startCustomBtn">Start Match</button>
+    <button id="leaveLobbyBtn" class="secondary">Leave Lobby</button>
+  </div>
   </div>
 </div>
 
