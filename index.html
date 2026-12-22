@@ -40,7 +40,11 @@
   }
   h1, h2, .brand-font { font-family:'Cinzel', serif; letter-spacing:0.5px; }
 
-  #menu { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; height:100%; gap:14px; padding:20px; text-align:center; overflow-y:auto; }
+  #menu {
+    display:flex; flex-direction:column; align-items:center; justify-content:flex-start; height:100%; gap:12px;
+    padding:20px 16px; text-align:center; overflow-y:auto;
+    padding-top:max(20px, env(safe-area-inset-top)); padding-bottom:max(20px, env(safe-area-inset-bottom));
+  }
   #menu > :first-child, #customSetupScreen > :first-child, #customLobbyScreen > :first-child { margin-top:auto; }
   #menu > :last-child, #customSetupScreen > :last-child, #customLobbyScreen > :last-child { margin-bottom:auto; }
   #menu h1 {
@@ -105,48 +109,89 @@
   }
 
   /* --- Auth screen --- */
-  #authScreen { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; gap:14px; padding:20px; text-align:center; }
-  #authTabs { display:flex; gap:8px; }
-  @media (max-width:640px) {
-    #authScreen {
-      justify-content:flex-start; gap:12px; overflow-y:auto;
-      padding:max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
-    }
-    #authScreen > :first-child { margin-top:auto; }
-    #authScreen > :last-child { margin-bottom:auto; }
-    #authScreen h1 { font-size:26px; }
-    #authTabs { width:100%; max-width:340px; }
-    #authTabs button { flex:1 1 0; width:auto; min-width:0; padding:12px 8px; font-size:12px; letter-spacing:.5px; }
-    #authScreen .authField { width:100%; max-width:340px; font-size:16px; padding:13px 14px; }
-    #authScreen > button { width:100%; max-width:340px; padding:13px 16px; font-size:13px; }
+  #authScreen {
+    display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
+    height:100%; overflow-y:auto; padding:24px 16px; text-align:center;
+    padding-top:max(24px, env(safe-area-inset-top));
+    padding-bottom:max(24px, env(safe-area-inset-bottom));
   }
-  @media (max-width:360px) {
-    #authTabs button { padding:11px 6px; font-size:11px; letter-spacing:.3px; }
+  #authScreen > .authCard { margin-top:auto; margin-bottom:auto; }
+  .authCard {
+    width:min(100%, 420px); display:flex; flex-direction:column; gap:14px;
+    padding:30px 28px 26px; text-align:center;
+    background:linear-gradient(180deg, rgba(29,36,50,.86), rgba(13,17,26,.9));
+    border:1px solid rgba(212,169,74,.3); border-radius:20px;
+    box-shadow:0 24px 70px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.07);
+    backdrop-filter:blur(14px);
   }
-  @media (max-width:640px) and (max-height:600px) {
-    #authScreen { gap:9px; padding-top:14px; padding-bottom:14px; }
-    #authScreen h1 { font-size:23px; }
-  }
+  .authBrand { display:flex; flex-direction:column; align-items:center; gap:6px; margin-bottom:2px; }
+  .authBrand .crest { width:54px; height:54px; filter:drop-shadow(0 6px 16px rgba(212,169,74,.4)); }
   #authScreen h1 {
-    font-size:28px; font-weight:700; margin-bottom:2px;
+    font-size:clamp(23px, 6vw, 30px); font-weight:700; letter-spacing:1.2px; line-height:1.1; text-transform:uppercase;
     background:linear-gradient(180deg, var(--gold-bright), var(--gold) 55%, #8a6a2c);
     -webkit-background-clip:text; background-clip:text; color:transparent;
     text-shadow:0 2px 18px rgba(212,169,74,0.25);
   }
+  #authTabs {
+    display:flex; gap:4px; padding:4px; border-radius:12px;
+    background:rgba(8,11,18,.55); border:1px solid rgba(255,255,255,.07);
+  }
+  #authTabs button {
+    flex:1 1 0; width:auto; min-width:0; padding:11px 10px; border-radius:9px;
+    font-size:12px; letter-spacing:.6px; box-shadow:none; border:1px solid transparent;
+  }
+  #authTabs button.secondary { background:transparent; border-color:transparent; color:var(--muted); }
+  #authTabs button:not(.secondary) { background:linear-gradient(180deg, var(--crimson-bright), var(--crimson)); border-color:rgba(242,201,107,.45); }
+  #authTabs button:hover { transform:none; box-shadow:none; filter:brightness(1.1); }
+  .authFields { display:flex; flex-direction:column; gap:10px; }
   .authField {
-    width:260px; padding:12px 14px; border-radius:8px; border:1px solid var(--steel-hi);
-    background:var(--panel); color:var(--parchment); font-size:15px; font-family:'Inter', sans-serif;
+    width:100%; min-height:48px; padding:13px 15px; border-radius:10px;
+    border:1px solid var(--steel-hi); background:rgba(10,14,22,.72);
+    color:var(--parchment); font-size:15px; font-family:'Inter', sans-serif;
+    transition:border-color .15s ease, box-shadow .15s ease, background .15s ease;
   }
+  .authField::placeholder { color:#7d8aa2; }
   .authField:focus, #joinCodeInput:focus {
-    outline:none; border-color:var(--gold); box-shadow:0 0 0 3px rgba(212,169,74,0.15);
+    outline:none; border-color:var(--gold); background:rgba(10,14,22,.9); box-shadow:0 0 0 3px rgba(212,169,74,0.15);
   }
-  #authError { color:var(--danger); font-size:13px; min-height:16px; }
-  #authSubmitBtn { margin-top:4px; }
+  #authError { color:var(--danger); font-size:13px; min-height:18px; line-height:1.35; }
+  .authCard > button { width:100%; min-height:48px; padding:13px 18px; font-size:13px; border-radius:10px; }
+  #authSubmitBtn { margin-top:2px; }
+  #customDivider {
+    display:flex; align-items:center; gap:12px; color:var(--muted);
+    font-size:11px; letter-spacing:1.5px; text-transform:uppercase;
+  }
+  #customDivider::before, #customDivider::after { content:""; flex:1; height:1px; }
+  #customDivider::before { background:linear-gradient(90deg, transparent, rgba(212,169,74,.3)); }
+  #customDivider::after { background:linear-gradient(90deg, rgba(212,169,74,.3), transparent); }
+  #forgotLink {
+    align-self:center; color:var(--muted); font-size:13px; text-decoration:none;
+    border-bottom:1px solid transparent; transition:color .15s ease, border-color .15s ease;
+  }
+  #forgotLink:hover { color:var(--gold-bright); border-color:rgba(212,169,74,.5); }
+  @media (max-width:640px) {
+    #authScreen { padding:16px; padding-top:max(16px, env(safe-area-inset-top)); padding-bottom:max(16px, env(safe-area-inset-bottom)); }
+    .authCard { width:100%; max-width:400px; gap:12px; padding:24px 18px 22px; border-radius:18px; }
+    .authBrand .crest { width:46px; height:46px; }
+    #authTabs button { padding:11px 8px; font-size:12px; }
+    .authField { font-size:16px; }
+  }
+  @media (max-width:360px) {
+    .authCard { padding:20px 14px 18px; }
+    #authTabs button { padding:10px 6px; font-size:11px; letter-spacing:.3px; }
+    .authCard > button { font-size:12px; padding:12px 10px; }
+  }
+  @media (max-height:620px) {
+    #authScreen { padding-top:14px; padding-bottom:14px; }
+    .authCard { gap:10px; padding-top:18px; padding-bottom:18px; }
+    .authBrand .crest { width:40px; height:40px; }
+    #authScreen h1 { font-size:22px; }
+  }
   #signOutBtn { background:linear-gradient(180deg, var(--steel-hi), var(--steel)); width:auto; padding:8px 16px; font-size:11.5px; }
 
   /* --- Profile bar on menu --- */
   #profileBar {
-    display:flex; align-items:center; gap:10px;
+    display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:6px 10px; max-width:100%;
     background:linear-gradient(180deg, var(--panel-hi), var(--panel));
     border:1px solid rgba(212,169,74,0.3);
     padding:8px 18px; border-radius:999px; font-size:14px; margin-bottom:2px;
@@ -157,52 +202,55 @@
   /* --- Custom match screens --- */
   #customSetupScreen, #customLobbyScreen {
     display:none; flex-direction:column; align-items:center; justify-content:flex-start;
-    height:100%; gap:16px; padding:20px; text-align:center; overflow-y:auto;
+    height:100%; gap:12px; padding:24px 16px; text-align:center; overflow-y:auto;
+    padding-top:max(24px, env(safe-area-inset-top)); padding-bottom:max(24px, env(safe-area-inset-bottom));
   }
   #customSetupScreen h1, #customLobbyScreen h1 {
-    font-size:23px;
+    font-size:clamp(22px, 6vw, 28px); line-height:1.15;
     background:linear-gradient(180deg, var(--gold-bright), var(--gold));
     -webkit-background-clip:text; background-clip:text; color:transparent;
   }
-  .playerCountRow { display:flex; gap:8px; }
+  .screenPanel { width:min(100%, 420px); padding:22px 20px; gap:11px; margin-top:0; }
+  .screenPanel > button { width:100%; min-height:46px; padding:12px 16px; font-size:13px; border-radius:9px; }
+  .screenPanel #customDivider { width:100%; margin:2px 0; }
+  .playerCountRow { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
   .countBtn {
-    width:44px; padding:10px 0; font-size:14px; border-radius:7px;
+    width:44px; padding:10px 0; font-size:14px; border-radius:8px;
     background:linear-gradient(180deg, var(--steel-hi), var(--steel));
     border:1px solid rgba(212,169,74,0.22);
   }
   .countBtn.active { background:linear-gradient(180deg, var(--crimson-bright), var(--crimson)); border-color:var(--gold); }
-  .modeRow, .teamSizeRow { display:flex; gap:8px; }
+  .modeRow, .teamSizeRow { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
   .modeBtn {
-    width:auto; padding:10px 18px; font-size:12.5px; border-radius:7px;
+    width:auto; padding:10px 18px; font-size:12.5px; border-radius:8px;
     background:linear-gradient(180deg, var(--steel-hi), var(--steel));
     border:1px solid rgba(212,169,74,0.22);
   }
   .modeBtn.active { background:linear-gradient(180deg, var(--crimson-bright), var(--crimson)); border-color:var(--gold); }
   #setupSectionLabel { color:var(--gold); font-size:11px; letter-spacing:1.5px; text-transform:uppercase; font-family:'Cinzel', serif; margin-top:2px; }
-  #customDivider { color:var(--muted); font-size:12px; margin:6px 0; letter-spacing:1px; text-transform:uppercase; }
   #joinCodeInput {
-    width:200px; padding:12px 14px; border-radius:8px; border:1px solid var(--steel-hi);
-    background:var(--panel); color:var(--parchment); font-size:18px; letter-spacing:4px; text-align:center;
+    width:100%; max-width:220px; min-height:48px; padding:12px 14px; border-radius:10px; border:1px solid var(--steel-hi);
+    background:rgba(10,14,22,.72); color:var(--parchment); font-size:18px; letter-spacing:4px; text-align:center;
     text-transform:uppercase; font-family:'Cinzel', serif;
   }
   #lobbyCodeDisplay {
-    font-family:'Cinzel', serif; font-size:32px; font-weight:600; letter-spacing:7px;
+    width:100%; font-family:'Cinzel', serif; font-size:clamp(26px, 8vw, 34px); font-weight:600; letter-spacing:clamp(4px, 1.6vw, 7px);
     background:linear-gradient(180deg, var(--panel-hi), var(--panel));
     border:1px solid rgba(212,169,74,0.4); color:var(--gold-bright);
-    padding:14px 22px; border-radius:12px;
+    padding:14px 12px; border-radius:12px;
   }
-  #lobbyPlayerList { display:flex; flex-direction:column; gap:6px; width:260px; }
+  #lobbyPlayerList { display:flex; flex-direction:column; gap:6px; width:100%; }
   .lobbyPlayerRow {
     background:linear-gradient(180deg, var(--panel-hi), var(--panel));
     border-left:3px solid var(--gold);
     padding:8px 12px; border-radius:8px; font-size:13.5px;
-    display:flex; justify-content:space-between;
+    display:flex; justify-content:space-between; gap:8px;
   }
-  #lobbyHint { color:var(--muted); font-size:12.5px; max-width:280px; }
+  #lobbyHint { color:var(--muted); font-size:12.5px; max-width:100%; min-height:16px; }
   #customError { color:var(--danger); font-size:13px; min-height:16px; }
 
   .mapLabel { color:var(--gold); font-size:11px; letter-spacing:1.5px; text-transform:uppercase; font-family:'Cinzel', serif; }
-  .mapRow { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; max-width:330px; }
+  .mapRow { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; max-width:100%; }
   .mapBtn {
     width:auto; padding:7px 11px; font-size:11px; border-radius:7px; letter-spacing:.6px;
     display:flex; align-items:center; gap:6px;
@@ -214,7 +262,7 @@
   #authScreen, #menu, #customSetupScreen, #customLobbyScreen { position:relative; z-index:1; }
   #muteBtn { position:fixed; top:12px; right:12px; z-index:50; width:42px; height:42px; padding:0; border-radius:50%; font-size:17px; letter-spacing:0;
     background:rgba(21,26,36,.8); border:1px solid rgba(212,169,74,.45); backdrop-filter:blur(6px); }
-  #menu h1 { font-size:46px; letter-spacing:5px; line-height:1.05; text-transform:uppercase;
+  #menu h1 { font-size:clamp(30px, 8vw, 46px); letter-spacing:clamp(2px, 1vw, 5px); line-height:1.05; text-transform:uppercase; max-width:94vw;
     background:linear-gradient(100deg,#8a6a2c 0%,#f2c96b 40%,#fff3c4 50%,#f2c96b 60%,#8a6a2c 100%); background-size:250% 100%;
     -webkit-background-clip:text; background-clip:text; color:transparent; animation:shine 5s linear infinite;
     filter:drop-shadow(0 4px 22px rgba(212,169,74,.35)); }
@@ -222,16 +270,16 @@
   @keyframes fadeUp { from{opacity:0; transform:translateY(18px)} to{opacity:1; transform:none} }
   @keyframes floaty { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
   @keyframes glowPulse { 0%,100%{box-shadow:0 2px 0 rgba(0,0,0,.35),0 8px 18px rgba(0,0,0,.35),0 0 0 rgba(242,201,107,0)} 50%{box-shadow:0 2px 0 rgba(0,0,0,.35),0 8px 18px rgba(0,0,0,.35),0 0 22px rgba(242,201,107,.45)} }
-  #menu .crest { width:74px; height:74px; animation:floaty 4s ease-in-out infinite; filter:drop-shadow(0 6px 16px rgba(212,169,74,.4)); }
+  #menu .crest { width:clamp(56px, 15vw, 74px); height:clamp(56px, 15vw, 74px); animation:floaty 4s ease-in-out infinite; filter:drop-shadow(0 6px 16px rgba(212,169,74,.4)); }
   #menu .tag { font-family:'Cinzel',serif; font-size:11px; letter-spacing:5px; text-transform:uppercase; color:var(--gold); opacity:.9; }
-  .menuPanel { width:min(92vw,380px); display:flex; flex-direction:column; align-items:center; gap:12px; padding:22px 20px; margin-top:6px;
+  .menuPanel { width:min(92vw,400px); display:flex; flex-direction:column; align-items:center; gap:11px; padding:22px 20px; margin-top:0;
     background:linear-gradient(180deg,rgba(29,36,50,.78),rgba(15,19,28,.82)); border:1px solid rgba(212,169,74,.28); border-radius:16px;
     backdrop-filter:blur(14px); box-shadow:0 20px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.07); }
   .menuPanel > * { animation:fadeUp .6s cubic-bezier(.2,.8,.2,1) both; }
   .menuPanel > *:nth-child(1){animation-delay:.10s} .menuPanel > *:nth-child(2){animation-delay:.16s} .menuPanel > *:nth-child(3){animation-delay:.22s}
   .menuPanel > *:nth-child(4){animation-delay:.28s} .menuPanel > *:nth-child(5){animation-delay:.34s} .menuPanel > *:nth-child(6){animation-delay:.40s}
   .menuPanel > *:nth-child(7){animation-delay:.46s} .menuPanel > *:nth-child(8){animation-delay:.52s} .menuPanel > *:nth-child(9){animation-delay:.58s}
-  .menuPanel > button { width:100%; overflow:hidden; }
+  .menuPanel > button { width:100%; min-height:46px; overflow:hidden; }
   .menuPanel > button::after { content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; transform:skewX(-20deg);
     background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent); transition:left .5s ease; }
   .menuPanel > button:hover::after { left:130%; }
@@ -239,6 +287,42 @@
   .menuPanel > button:active { transform:translateY(1px) scale(.99); }
   #soloBtn { animation:fadeUp .6s .3s both, glowPulse 2.8s 1s ease-in-out infinite !important; }
   .menuPanel p { font-size:12.5px; max-width:none; }
+
+  button:focus-visible, a:focus-visible { outline:2px solid var(--gold-bright); outline-offset:2px; }
+
+  @media (max-width:640px) {
+    #menu {
+      gap:10px; padding:16px 14px;
+      padding-top:max(16px, env(safe-area-inset-top)); padding-bottom:max(16px, env(safe-area-inset-bottom));
+    }
+    .menuPanel { width:100%; max-width:400px; padding:18px 14px; gap:10px; border-radius:16px; }
+    .menuPanel > button { min-height:46px; padding:12px 14px; font-size:12.5px; letter-spacing:.8px; }
+    #profileBar { padding:7px 14px; font-size:12.5px; }
+    #profileName { font-size:12px; }
+    #profileStats { font-size:11px; }
+    .diffRow button { padding:9px 14px; min-height:38px; }
+    .mapBtn { padding:8px 12px; font-size:11.5px; min-height:38px; }
+    .modeBtn { padding:10px 14px; font-size:12px; min-height:42px; }
+    #customSetupScreen, #customLobbyScreen {
+      padding:16px 14px;
+      padding-top:max(16px, env(safe-area-inset-top)); padding-bottom:max(16px, env(safe-area-inset-bottom));
+    }
+    .screenPanel { padding:18px 14px; gap:10px; border-radius:16px; }
+    .screenPanel > button { min-height:46px; padding:12px 14px; font-size:12.5px; letter-spacing:.8px; }
+    .countBtn { width:42px; padding:10px 0; }
+    #hud { flex-wrap:wrap; padding:8px 10px; gap:6px 8px; font-size:12.5px; }
+    #turnInfo { flex:1 1 100%; text-align:center; line-height:1.35; }
+    #leaveGameBtn { margin-left:auto; }
+    #banner { width:min(92vw, 360px); padding:22px 20px; }
+    #banner button { width:100%; }
+  }
+  @media (max-width:360px) {
+    .menuPanel, .screenPanel { padding:16px 12px; gap:9px; }
+    .menuPanel > button { font-size:12px; padding:11px 10px; }
+    #menu h1 { letter-spacing:1.5px; }
+    .diffRow { gap:6px; }
+    .diffRow button { padding:8px 10px; font-size:11px; }
+  }
 </style>
 </head>
 <body>
@@ -246,16 +330,27 @@
 <div id="debugBanner" style="display:none; position:fixed; top:0; left:0; right:0; z-index:999; background:#f85149; color:#fff; font-size:13px; padding:10px 14px; max-height:40vh; overflow:auto; white-space:pre-wrap;"></div>
 
 <div id="authScreen" style="display:none;">
-  <h1>⚔️ State Conquest</h1>
-  <div id="authTabs"><button id="tabIn" type="button">Sign in</button><button id="tabUp" type="button" class="secondary">Create account</button></div>
-  <input id="authDisplayName" class="authField" type="text" placeholder="Player name" maxlength="20" autocomplete="nickname" style="display:none;" />
-  <input id="authEmail" class="authField" type="email" placeholder="Email" autocomplete="email" />
-  <input id="authPass" class="authField" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" />
-  <div id="authError"></div>
-  <button id="authSubmitBtn" type="button">Sign in</button>
-  <div id="customDivider">— or —</div>
-  <button id="googleBtn" type="button" class="secondary">Continue with Google</button>
-  <a id="forgotLink" href="#" style="color:#8b949e;font-size:13px;">Forgot password?</a>
+  <div class="authCard">
+    <div class="authBrand">
+      <svg class="crest" viewBox="0 0 64 64" fill="none" stroke="#f2c96b" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M32 4 56 13v18c0 15-10 25-24 29C18 56 8 46 8 31V13z" fill="rgba(156,52,42,.55)"/>
+        <path d="M20 40 44 18M44 40 20 18"/><path d="M17 43l5-1-4-4zM47 43l-5-1 4-4z" fill="#f2c96b"/>
+        <path d="M32 22l2.5 5 5.5.8-4 3.9.9 5.5-4.9-2.6-4.9 2.6.9-5.5-4-3.9 5.5-.8z" fill="#f2c96b" stroke="none"/>
+      </svg>
+      <h1>State Conquest</h1>
+    </div>
+    <div id="authTabs"><button id="tabIn" type="button">Sign in</button><button id="tabUp" type="button" class="secondary">Create account</button></div>
+    <div class="authFields">
+      <input id="authDisplayName" class="authField" type="text" placeholder="Player name" maxlength="20" autocomplete="nickname" style="display:none;" />
+      <input id="authEmail" class="authField" type="email" placeholder="Email" autocomplete="email" />
+      <input id="authPass" class="authField" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" />
+    </div>
+    <div id="authError"></div>
+    <button id="authSubmitBtn" type="button">Sign in</button>
+    <div id="customDivider">or</div>
+    <button id="googleBtn" type="button" class="secondary">Continue with Google</button>
+    <a id="forgotLink" href="#">Forgot password?</a>
+  </div>
 </div>
 
 <div id="historyScreen" style="display:none;position:fixed;inset:0;z-index:70;background:rgba(6,10,18,.97);overflow-y:auto;padding:18px;color:#e8e2d0;">
@@ -296,6 +391,7 @@
 
 <div id="customSetupScreen">
   <h1>🎮 Custom Match</h1>
+  <div class="menuPanel screenPanel">
   <div id="setupSectionLabel">Game Mode</div>
   <div class="modeRow" id="modeRow"></div>
   <div class="teamSizeRow" id="teamSizeRow" style="display:none;"></div>
@@ -303,20 +399,23 @@
   <div class="playerCountRow" id="playerCountRow"></div>
   <div class="mapLabel">Map</div><div class="mapRow"></div>
   <button id="createCustomBtn">Create Match</button>
-  <div id="customDivider">— or —</div>
+  <div id="customDivider">or</div>
   <input id="joinCodeInput" type="text" placeholder="CODE" maxlength="5" />
   <button id="joinCustomBtn" class="secondary">Join Match</button>
   <div id="customError"></div>
   <button id="backFromCustomSetupBtn" class="secondary">Back</button>
+  </div>
 </div>
 
 <div id="customLobbyScreen">
   <h1>Match Lobby</h1>
+  <div class="menuPanel screenPanel">
   <div id="lobbyCodeDisplay"></div>
   <div id="lobbyPlayerList"></div>
   <div id="lobbyHint"></div>
   <button id="startCustomBtn">Start Match</button>
   <button id="leaveLobbyBtn" class="secondary">Leave Lobby</button>
+  </div>
 </div>
 
 <div id="game">
