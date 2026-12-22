@@ -106,6 +106,27 @@
 
   /* --- Auth screen --- */
   #authScreen { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; gap:14px; padding:20px; text-align:center; }
+  #authTabs { display:flex; gap:8px; }
+  @media (max-width:640px) {
+    #authScreen {
+      justify-content:flex-start; gap:12px; overflow-y:auto;
+      padding:max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+    }
+    #authScreen > :first-child { margin-top:auto; }
+    #authScreen > :last-child { margin-bottom:auto; }
+    #authScreen h1 { font-size:26px; }
+    #authTabs { width:100%; max-width:340px; }
+    #authTabs button { flex:1 1 0; width:auto; min-width:0; padding:12px 8px; font-size:12px; letter-spacing:.5px; }
+    #authScreen .authField { width:100%; max-width:340px; font-size:16px; padding:13px 14px; }
+    #authScreen > button { width:100%; max-width:340px; padding:13px 16px; font-size:13px; }
+  }
+  @media (max-width:360px) {
+    #authTabs button { padding:11px 6px; font-size:11px; letter-spacing:.3px; }
+  }
+  @media (max-width:640px) and (max-height:600px) {
+    #authScreen { gap:9px; padding-top:14px; padding-bottom:14px; }
+    #authScreen h1 { font-size:23px; }
+  }
   #authScreen h1 {
     font-size:28px; font-weight:700; margin-bottom:2px;
     background:linear-gradient(180deg, var(--gold-bright), var(--gold) 55%, #8a6a2c);
@@ -227,7 +248,7 @@
 <div id="authScreen" style="display:none;">
   <h1>⚔️ State Conquest</h1>
   <p style="color:#8b949e;font-size:14px;max-width:320px;">Sign in to save your game history and captured countries.</p>
-  <div style="display:flex;gap:8px;"><button id="tabIn" type="button">Sign in</button><button id="tabUp" type="button" class="secondary">Create account</button></div>
+  <div id="authTabs"><button id="tabIn" type="button">Sign in</button><button id="tabUp" type="button" class="secondary">Create account</button></div>
   <input id="authDisplayName" class="authField" type="text" placeholder="Player name" maxlength="20" autocomplete="nickname" style="display:none;" />
   <input id="authEmail" class="authField" type="email" placeholder="Email" autocomplete="email" />
   <input id="authPass" class="authField" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" />
