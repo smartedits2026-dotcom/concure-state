@@ -10,11 +10,13 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
-const TICK_MS = 1000;          // game tick every 1 second
+const TICK_MS = 1000;          // game tick every 1 second (Rapid)
 const GROWTH_PER_TICK = 1;      // troops gained per tick per territory
 const MAX_TROOPS = 999;
-const MAX_PLAYERS = 6;          // <-- room capacity, was 4
-const QUICK_MATCH_WAIT_MS = 10000;
+const MAX_PLAYERS = 6;          // room capacity
+const QUICK_MATCH_WAIT_MS = Number(process.env.QUICK_MATCH_WAIT_MS) > 0 ? Number(process.env.QUICK_MATCH_WAIT_MS) : 30000;   // after this long waiting, offer "keep waiting" or "add bots" (never auto-add bots)
+const RULES_WAIT_MS = Number(process.env.RULES_WAIT_MS) > 0 ? Number(process.env.RULES_WAIT_MS) : 20000;         // max time players may read the rules screen before round 1 starts
+const TRADE_TTL_MS = 25000;
 
 // ---- Troop travel time ----
 // Attacks/reinforcements no longer resolve the instant you click. Troops
@@ -27,16 +29,32 @@ const MIN_TRAVEL_MS = 1500;           // even neighboring territories take at le
 const BOT_NAMES = ["Bot Red", "Bot Blue", "Bot Green", "Bot Yellow", "Bot Purple", "Bot Orange"];
 const PLAYER_COLORS = ["#e74c3c", "#3498db", "#2ecc71", "#f1c40f", "#9b59b6", "#e67e22"];
 
-const PROTECTION_MS = 90000;   // opening rule: first 1:30 nobody (human or bot) may attack an owned enemy state; empty states can still be taken
+const PROTECTION_MS = 90000;   // Rapid opening rule: first 1:30 nobody (human or bot) may attack an owned enemy state; empty states can still be taken
+
+const TEAM_SIZES = [2, 3];
+const MAP_KEYS = ["classic", "desert", "arctic", "volcanic", "neon"];
+const DIFFICULTIES = ["easy", "normal", "hard"];
+const COUNTRY_COUNTS = [18, 24, 30, 36];
+
+// Game modes are separate from the team format (ffa / teams). They unlock here
+// one at a time as their rules engine is added, so a client can never start a
+// mode the server does not yet implement.
+const GAME_MODES = {
+  rapid:      { name: "Rapid",      available: true },
+  mastermind: { name: "Mastermind", available: false },
+  shadow:     { name: "Shadow War", available: false },
+  diplomacy:  { name: "Diplomacy",  available: false }
+};
 
 const rooms = {};          // roomId -> gameState
-const customLobbies = {};  // code -> { code, hostId, maxPlayers, sockets: [socket,...] }
+const customLobbies = {};  // code -> { code, hostId, settings, sockets: [socket,...] }
+const quickQueues = {};    // key -> { key, settings, entries: [socket], timer }
 
-// ---- Real-world map ----
+// ---- Real-world map (full 36-country set; smaller sets are subsets) ----
 // x/y are percentage positions (0-100) on an equirectangular world map image
 // (0,0 = top-left / 180W,90N ... 100,100 = bottom-right / 180E,90S), so the
 // client can plot each country in roughly its real location.
-const COUNTRIES = [
+const ALL_COUNTRIES = [
   { name: "Canada",       x: 21, y: 19 },
   { name: "USA",          x: 23, y: 28 },
   { name: "Mexico",       x: 22, y: 37 },
@@ -70,13 +88,15 @@ const COUNTRIES = [
   { name: "Kazakhstan",   x: 69, y: 23 },
   { name: "Japan",        x: 88, y: 30 },
   { name: "Indonesia",    x: 81, y: 51 },
-  { name: "Australia",    x: 87, y: 64 }
+  { name: "Australia",    x: 87, y: 64 },
+  { name: "Greenland",    x: 34, y: 11 },
+  { name: "New Zealand",  x: 94, y: 72 }
 ];
 
 // Real land borders (plus a few short sea crossings, marked, to keep the
 // whole map connected/playable - same simplification classic Risk-style
 // games make for islands and narrow straits).
-const BORDERS = [
+const ALL_BORDERS = [
   [0, 1], [1, 2], [2, 3], [3, 4], [3, 5], [4, 5], [5, 6],
   [7, 8], [8, 9], [8, 10], [8, 11], [9, 12], [12, 13], [9, 11],
   [10, 17], [11, 16],
@@ -85,7 +105,9 @@ const BORDERS = [
   [19, 20], [19, 22], [20, 21], [21, 22], [22, 23],
   [15, 24], [24, 25], [25, 26], [26, 27], [27, 28],
   [28, 29], [28, 30], [29, 13], [30, 13], [28, 13],
-  [31, 28], [31, 13], [27, 32], [32, 33]
+  [31, 28], [31, 13], [27, 32], [32, 33],
+  // 36-country additions: Greenland (land/sea link Canada + UK) and New Zealand
+  [34, 0], [34, 7], [35, 33]
 ];
 
 function makeAdjacency(borders, total) {
@@ -98,11 +120,56 @@ function makeAdjacency(borders, total) {
   return adj;
 }
 
-const TEAM_SIZES = [2, 3];
+// Country sets: every smaller set is a connected subset of the 36 countries,
+// built by dropping the listed countries. Coordinates, borders and therefore
+// neighbours stay real; only the set size changes.
+const COUNTRY_SET_DROPS = {
+  36: [],
+  30: ["Peru", "Argentina", "Libya", "South Africa", "Mongolia", "New Zealand"],
+  24: ["Peru", "Argentina", "Libya", "South Africa", "Mongolia", "New Zealand",
+       "Ethiopia", "Kenya", "Pakistan", "Japan", "Indonesia", "Australia"],
+  18: ["Peru", "Argentina", "Libya", "South Africa", "Mongolia", "New Zealand",
+       "Ethiopia", "Kenya", "Pakistan", "Japan", "Indonesia", "Australia",
+       "Spain", "Italy", "Algeria", "Nigeria", "DR Congo", "Kazakhstan"]
+};
 
-function clampMaxPlayers(n) {
-  n = Number(n) || 4;
-  return Math.max(2, Math.min(MAX_PLAYERS, Math.floor(n)));
+function buildCountrySet(count) {
+  const dropped = new Set(COUNTRY_SET_DROPS[count]);
+  const names = ALL_COUNTRIES.map((c) => c.name).filter((n) => !dropped.has(n));
+  const idx = {};
+  names.forEach((n, i) => { idx[n] = i; });
+  const countries = names.map((n) => ALL_COUNTRIES.find((c) => c.name === n));
+  const borders = [];
+  ALL_BORDERS.forEach(([a, b]) => {
+    const na = ALL_COUNTRIES[a].name, nb = ALL_COUNTRIES[b].name;
+    if (Object.prototype.hasOwnProperty.call(idx, na) && Object.prototype.hasOwnProperty.call(idx, nb)) {
+      borders.push([idx[na], idx[nb]]);
+    }
+  });
+  return { count, countries, borders, adjacency: makeAdjacency(borders, countries.length) };
+}
+
+const COUNTRY_SETS = {};
+COUNTRY_COUNTS.forEach((count) => { COUNTRY_SETS[count] = buildCountrySet(count); });
+
+// Kept for any code that still refers to the full map.
+const COUNTRIES = COUNTRY_SETS[36].countries;
+const BORDERS = COUNTRY_SETS[36].borders;
+
+// ---- Settings validation (server-authoritative: never trust the browser) ----
+function validTotalsFor(format, teamSize) {
+  if (format !== "teams") return [2, 3, 4, 5, 6];
+  const maxTeams = Math.max(2, Math.floor(MAX_PLAYERS / teamSize));
+  const totals = [];
+  for (let t = 2; t <= maxTeams; t++) totals.push(t * teamSize);
+  return totals;
+}
+
+function nearestValidTotal(format, teamSize, requested, minTotal) {
+  const totals = validTotalsFor(format, teamSize).filter((n) => n >= (minTotal || 2));
+  const list = totals.length ? totals : [2];
+  requested = Math.round(Number(requested) || list[0]);
+  return list.reduce((best, n) => (Math.abs(n - requested) < Math.abs(best - requested) ? n : best), list[0]);
 }
 
 function clampTeamSize(n) {
@@ -110,99 +177,197 @@ function clampTeamSize(n) {
   return TEAM_SIZES.includes(n) ? n : 2;
 }
 
-// For team mode, total players must be an exact multiple of the team size
-// (at least 2 teams). Picks the closest valid total to what was requested.
-function clampTeamMaxPlayers(requested, teamSize) {
-  teamSize = clampTeamSize(teamSize);
-  const maxTeams = Math.floor(MAX_PLAYERS / teamSize);
-  let numTeams = Math.round((Number(requested) || teamSize * 2) / teamSize);
-  numTeams = Math.max(2, Math.min(maxTeams, numTeams));
-  return numTeams * teamSize;
+function modeAvailable(mode) {
+  return Object.prototype.hasOwnProperty.call(GAME_MODES, mode) && GAME_MODES[mode].available;
 }
 
-function clampMode(mode) {
-  return mode === "teams" ? "teams" : "ffa";
+// Returns a complete, safe settings object or null when the raw request asks
+// for a mode that is not available yet.
+function sanitizeSettings(raw, opts) {
+  raw = raw && typeof raw === "object" ? raw : {};
+  opts = opts || {};
+  if (raw.gameMode !== undefined && raw.gameMode !== null && !modeAvailable(raw.gameMode)) return null;
+  const gameMode = modeAvailable(raw.gameMode) ? raw.gameMode : "rapid";
+  const format = raw.format === "teams" || raw.mode === "teams" ? "teams" : "ffa";
+  const teamSize = [2, 3].includes(Number(raw.teamSize)) ? Number(raw.teamSize) : 2;
+  const minPlayers = Math.max(2, Math.floor(Number(opts.minPlayers) || 2));
+  const requestedPlayers = raw.players !== undefined ? raw.players : raw.maxPlayers;
+  const players = nearestValidTotal(format, teamSize, requestedPlayers, minPlayers);
+  let countries = COUNTRY_COUNTS.includes(Number(raw.countries)) ? Number(raw.countries) : 24;
+  if (countries === 18 && players > 4) countries = 24;
+  const map = MAP_KEYS.includes(raw.map) ? raw.map : "classic";
+  const difficulty = DIFFICULTIES.includes(raw.difficulty) ? raw.difficulty : "normal";
+  let bots = Math.floor(Number(raw.bots));
+  if (!Number.isFinite(bots)) bots = opts.defaultBots !== undefined ? opts.defaultBots : 1;
+  bots = Math.max(0, Math.min(players - 1, bots));
+  return { gameMode, format, teamSize, players, countries, map, difficulty, bots };
 }
 
-// Chunk players sequentially into teams of teamSize (join order = team order,
-// so friends who join a lobby back-to-back land on the same team). In "ffa"
-// mode every player is simply their own team of one.
-function assignTeams(ids, mode, teamSize) {
-  const teamOf = {};
-  ids.forEach((id, i) => {
-    teamOf[id] = mode === "teams" ? Math.floor(i / teamSize) : i;
-  });
-  return teamOf;
+function cleanName(name) {
+  const s = String(name === undefined || name === null ? "" : name)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 20);
+  return s || "Player";
 }
 
-function createGame(roomId, humanSockets, maxPlayers, mode, teamSize, difficulty) {
-  mode = clampMode(mode);
-  teamSize = clampTeamSize(teamSize);
-  const totalSlots =
-    mode === "teams"
-      ? clampTeamMaxPlayers(maxPlayers || humanSockets.length || teamSize * 2, teamSize)
-      : clampMaxPlayers(maxPlayers || humanSockets.length || 4);
-  const total = COUNTRIES.length;
-  const adjacency = makeAdjacency(BORDERS, total);
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+  }
+  return arr;
+}
 
-  const owners = {}; // territoryId -> playerId (or null)
-  const troops = {}; // territoryId -> count
+// ---- Fair, evenly spaced starting positions ----
+function graphDistances(adjacency, n) {
+  const dist = Array.from({ length: n }, () => new Array(n).fill(99));
+  for (let s = 0; s < n; s++) {
+    dist[s][s] = 0;
+    const q = [s];
+    for (let h = 0; h < q.length; h++) {
+      const u = q[h];
+      for (const v of adjacency[u]) if (dist[s][v] === 99) { dist[s][v] = dist[s][u] + 1; q.push(v); }
+    }
+  }
+  return dist;
+}
 
+// Picks one group of states per side (groups = side sizes in players).
+// Maximise distance between different sides, then total spread, then similar
+// neighbour counts; never place two sides adjacent if avoidable. Teammates
+// start near each other. Player-order independent (sides are shuffled).
+function pickSpawnGroups(countries, adjacency, groups) {
+  const n = countries.length, S = groups.length;
+  const dist = graphDistances(adjacency, n);
+  const deg = countries.map((_, i) => adjacency[i].length);
+  const avgDeg = deg.reduce((a, b) => a + b, 0) / n;
+  const trials = n >= 30 ? 900 : 1200;
+  let best = null, bestScore = -Infinity;
+  for (let t = 0; t < trials; t++) {
+    const seeds = [Math.floor(Math.random() * n)];
+    while (seeds.length < S) {
+      let pick = -1, pickVal = -Infinity;
+      for (let c = 0; c < n; c++) {
+        if (seeds.includes(c)) continue;
+        let md = Infinity;
+        for (const s of seeds) md = Math.min(md, dist[c][s]);
+        const val = md + Math.random() * 0.9;
+        if (val > pickVal) { pickVal = val; pick = c; }
+      }
+      if (pick < 0) break;
+      seeds.push(pick);
+    }
+    if (seeds.length < S) continue;
+    const used = new Set(seeds);
+    const sideStates = seeds.map((s) => [s]);
+    const maxSize = Math.max(...groups);
+    for (let k = 1; k < maxSize; k++) {
+      for (let g = 0; g < S; g++) {
+        if (groups[g] <= sideStates[g].length) continue;
+        let pick = -1, pickVal = Infinity;
+        for (let c = 0; c < n; c++) {
+          if (used.has(c)) continue;
+          let md = Infinity;
+          for (const s of sideStates[g]) md = Math.min(md, dist[c][s]);
+          let other = Infinity;
+          for (let h = 0; h < S; h++) {
+            if (h === g) continue;
+            for (const s of sideStates[h]) other = Math.min(other, dist[c][s]);
+          }
+          const val = md * 1.5 - Math.min(other, 4) * 6 + Math.random() * 0.4;
+          if (val < pickVal) { pickVal = val; pick = c; }
+        }
+        if (pick >= 0) { used.add(pick); sideStates[g].push(pick); }
+      }
+    }
+    let minD = 99, sumD = 0, pairs = 0;
+    for (let a = 0; a < S; a++) for (let b = a + 1; b < S; b++) {
+      for (const x of sideStates[a]) for (const y of sideStates[b]) {
+        const d = dist[x][y]; if (d < minD) minD = d; sumD += d; pairs++;
+      }
+    }
+    let degPen = 0;
+    for (const side of sideStates) for (const c of side) degPen += Math.abs(deg[c] - avgDeg);
+    const score = minD * 1000 + (pairs ? sumD / pairs : 0) * 12 - degPen * 1.5 + Math.random() * 0.001;
+    if (score > bestScore) { bestScore = score; best = sideStates; }
+  }
+  return best || groups.map((_, g) => [g % n]);
+}
+
+function createGame(roomId, humanSockets, settings, botCount) {
+  const format = settings.format, teamSize = settings.teamSize;
+  const set = COUNTRY_SETS[settings.countries] || COUNTRY_SETS[24];
+  const total = set.countries.length;
+  const owners = {}, troops = {};
+  const rapid = settings.gameMode === "rapid";
   for (let i = 0; i < total; i++) {
     owners[i] = null;
-    troops[i] = Math.floor(Math.random() * 91) + 30; // neutral starting troops: 30-120 (needed to occupy a state the first time)
+    troops[i] = rapid ? Math.floor(Math.random() * 91) + 30 : 2;
   }
 
-  // build player list: humans + bots to fill up to totalSlots
+  // humans first (join order), then the requested number of bots (max 5)
   const players = {};
+  const humanIds = [];
   humanSockets.forEach((s, i) => {
-    players[s.id] = {
-      id: s.id,
-      name: s.displayName || `Player ${i + 1}`,
-      isBot: false,
-      alive: true
-    };
+    humanIds.push(s.id);
+    players[s.id] = { id: s.id, name: cleanName(s.displayName || `Player ${i + 1}`), isBot: false, alive: true };
   });
-  for (let i = humanSockets.length; i < totalSlots; i++) {
+  botCount = Math.max(0, Math.min(MAX_PLAYERS - humanIds.length, Math.floor(Number(botCount) || 0)));
+  const botIds = [];
+  for (let i = 0; i < botCount; i++) {
     const botId = `bot-${roomId}-${i}`;
-    players[botId] = {
-      id: botId,
-      name: BOT_NAMES[i],
-      isBot: true,
-      alive: true
-    };
+    botIds.push(botId);
+    players[botId] = { id: botId, name: BOT_NAMES[i % BOT_NAMES.length], isBot: true, alive: true };
   }
+  const ids = humanIds.concat(botIds);
 
-  // assign teams (join order) then a color per team (ffa = color per player,
-  // teams mode = teammates share a color so they read as one force on the map)
-  const ids = Object.keys(players);
-  const teamOf = assignTeams(ids, mode, teamSize);
-  ids.forEach((pid, i) => {
-    const team = teamOf[pid];
-    players[pid].team = team;
-    players[pid].color = PLAYER_COLORS[(mode === "teams" ? team : i) % PLAYER_COLORS.length];
+  // sides: FFA = every player alone; teams = join-order teams of teamSize
+  const sides = [];
+  if (format === "teams") {
+    for (let i = 0; i < ids.length; i += teamSize) sides.push(ids.slice(i, i + teamSize));
+  } else {
+    ids.forEach((id) => sides.push([id]));
+  }
+  // Shuffle side order + teammates so the same seat never systematically gets
+  // the "best" spot; teammates always start close to each other.
+  shuffle(sides);
+  sides.forEach((side) => shuffle(side));
+  sides.forEach((side, teamIdx) => {
+    side.forEach((pid) => {
+      players[pid].team = teamIdx;
+      players[pid].color = PLAYER_COLORS[teamIdx % PLAYER_COLORS.length];
+    });
   });
-
-  // corner spawns: each player (or each team) starts in its own corner, as far from the others as possible
-  pickCornerSpawns(ids, players, mode).forEach((tId, pid) => { owners[tId] = pid; troops[tId] = 10; });
+  const spawns = pickSpawnGroups(set.countries, set.adjacency, sides.map((s) => s.length));
+  sides.forEach((side, gi) => side.forEach((pid, mi) => {
+    const cid = spawns[gi][mi];
+    owners[cid] = pid;
+    troops[cid] = 10;
+  }));
 
   const game = {
     roomId,
-    countries: COUNTRIES,
-    adjacency,
+    gameMode: settings.gameMode,
+    settings: Object.assign({}, settings),
+    countries: set.countries,
+    adjacency: set.adjacency,
     owners,
     troops,
     players,
-    mode,
+    mode: format,
     teamSize,
-    difficulty: ["easy", "normal", "hard"].includes(difficulty) ? difficulty : "normal",
+    difficulty: settings.difficulty,
     startedAt: Date.now(),
     botMem: {},
     interval: null,
     pendingMoves: [],  // troops currently in transit: {fromId, toId, sendAmount, attackerOwner, arrivalAt}
-    tradeOffers: {}    // offerId -> { offerId, from, to, give, get, ts } (pending state-trade offers)
+    tradeOffers: {},   // offerId -> { offerId, from, to, give, get, ts } (pending state-trade offers)
+    phase: "rules",
+    rulesReady: new Set(),
+    rulesTimer: null
   };
-
   rooms[roomId] = game;
   return game;
 }
@@ -214,7 +379,11 @@ function serializeState(game) {
     owners: game.owners,
     troops: game.troops,
     players: game.players,
-    mode: game.mode
+    mode: game.mode,
+    teamSize: game.teamSize,
+    gameMode: game.gameMode,
+    countryCount: game.settings ? game.settings.countries : game.countries.length,
+    settings: game.settings || null
   };
 }
 
@@ -242,24 +411,6 @@ function canAttackNow(game, attackerId, toId) {
   const a = game.players[attackerId], t = game.players[targetOwner];
   if (a && t && a.team === t.team) return true;                           // teammate = reinforce
   return Date.now() - game.startedAt >= PROTECTION_MS;                    // enemy: only after 1:30
-}
-
-// Returns Map(playerId -> territoryId). FFA: one corner per player. Teams: one corner per team,
-// teammates take the nearest free states to their team's corner.
-function pickCornerSpawns(ids, players, mode) {
-  const xs = COUNTRIES.map((c) => c.x), ys = COUNTRIES.map((c) => c.y);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), mx = (x0 + x1) / 2;
-  const groups = {};
-  ids.forEach((pid) => { const k = mode === "teams" ? players[pid].team : pid; (groups[k] = groups[k] || []).push(pid); });
-  const keys = Object.keys(groups).sort(() => Math.random() - 0.5);
-  const spots = [[x0, y0], [x1, y1], [x1, y0], [x0, y1], [mx, y0], [mx, y1]].slice(0, keys.length);
-  const used = new Set(), out = new Map();
-  keys.forEach((k, i) => {
-    const order = COUNTRIES.map((c, id) => id).filter((id) => !used.has(id))
-      .sort((p, q) => Math.hypot(COUNTRIES[p].x - spots[i][0], COUNTRIES[p].y - spots[i][1]) - Math.hypot(COUNTRIES[q].x - spots[i][0], COUNTRIES[q].y - spots[i][1]));
-    groups[k].forEach((pid, j) => { used.add(order[j]); out.set(pid, order[j]); });
-  });
-  return out;
 }
 
 const BOT_LEVELS = {
@@ -335,8 +486,11 @@ function travelTimeMs(game, fromId, toId) {
 }
 
 function resolveAttack(game, fromId, toId, sendAmount) {
+  if (!game || game.phase !== "play") return;
   fromId = Number(fromId);
   toId = Number(toId);
+  sendAmount = Math.floor(Number(sendAmount));
+  if (!Number.isInteger(fromId) || !Number.isInteger(toId) || !(sendAmount > 0)) return;
   const attackerOwner = game.owners[fromId];
   if (!attackerOwner) return;
   if (!canAttackNow(game, attackerOwner, toId)) return;   // opening rule applies to everyone
@@ -450,35 +604,101 @@ function startGameLoop(game) {
   }, TICK_MS);
 }
 
-function launchGame(roomId, humanSockets, maxPlayers, mode, teamSize, difficulty) {
+// ---- Rules screen phase: play starts only after every human pressed "Let's
+// play" or 20 s passed, so nobody is caught reading rules while the clock runs.
+function beginGame(game) {
+  if (!game || game.phase !== "rules") return;
+  game.phase = "play";
+  if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
+  game.startedAt = Date.now();   // Rapid's 1:30 opening protection starts when play starts
+  io.to(game.roomId).emit("rulesBegin", { startedAt: game.startedAt });
+  if (game.gameMode === "rapid") startGameLoop(game);
+}
+
+function checkRulesReady(game) {
+  if (!game || game.phase !== "rules") return;
+  const humans = Object.values(game.players).filter((p) => !p.isBot);
+  if (humans.every((p) => game.rulesReady.has(p.id))) beginGame(game);
+}
+
+function launchGame(roomId, humanSockets, settings, botCount) {
   humanSockets.forEach((s) => s.join(roomId));
-  const game = createGame(roomId, humanSockets, maxPlayers, mode, teamSize, difficulty);
+  const game = createGame(roomId, humanSockets, settings, botCount);
+  const flow = humanSockets.length > 0 && humanSockets.every((s) => s.supportsRules);
   humanSockets.forEach((s) => {
-    s.emit("matchFound", { roomId, playerId: s.id, state: serializeState(game) });
+    s.emit("matchFound", { roomId, playerId: s.id, state: serializeState(game), settings: game.settings, rulesFlow: flow });
   });
-  startGameLoop(game);
+  if (flow) {
+    game.rulesTimer = setTimeout(() => beginGame(game), RULES_WAIT_MS);
+  } else {
+    // legacy clients without a rules screen: start right away
+    game.rulesTimer = setTimeout(() => beginGame(game), 100);
+  }
   return game;
 }
 
 // ---------------------------------------------------------------------
-// Quick matchmaking queue - waits briefly for others, then fills with bots
+// Quick matchmaking queue - only players with IDENTICAL choices are matched.
+// Bots are never added without permission: after 30 s each waiting player is
+// offered "Keep waiting" or "Add bots & start".
 // ---------------------------------------------------------------------
-let queue = [];
-let queueTimer = null;
-let queueMaxPlayers = 4;
-let queueDifficulty = "normal";
+function quickKey(s) {
+  return [s.gameMode, s.players, s.countries, s.map, s.difficulty].join("|");
+}
 
-function startMatch() {
-  const humans = queue.splice(0, queueMaxPlayers);
-  queue = [];
-  const roomId = `room-${Date.now()}`;
-  launchGame(roomId, humans, queueMaxPlayers, undefined, undefined, queueDifficulty);
+function broadcastQueues() {
+  for (const key in quickQueues) {
+    const b = quickQueues[key];
+    b.entries.forEach((s, i) => s.emit("queueUpdate", {
+      key, settings: b.settings, count: b.entries.length, position: i + 1,
+      needed: b.settings.players, waitMs: QUICK_MATCH_WAIT_MS
+    }));
+  }
+}
+
+function armQueueOffer(b) {
+  if (b.timer) clearTimeout(b.timer);
+  b.timer = setTimeout(() => {
+    b.timer = null;
+    if (!b.entries.length) { delete quickQueues[b.key]; return; }
+    b.entries.forEach((s) => s.emit("queueOffer", {
+      key: b.key, settings: b.settings, count: b.entries.length,
+      needed: b.settings.players, seconds: Math.round(QUICK_MATCH_WAIT_MS / 1000)
+    }));
+    armQueueOffer(b);
+  }, QUICK_MATCH_WAIT_MS);
+}
+
+function removeFromQueue(socket, quiet) {
+  let changed = false;
+  for (const key in quickQueues) {
+    const b = quickQueues[key];
+    const i = b.entries.indexOf(socket);
+    if (i < 0) continue;
+    b.entries.splice(i, 1);
+    changed = true;
+    if (!b.entries.length) { if (b.timer) clearTimeout(b.timer); delete quickQueues[key]; }
+  }
+  if (changed && !quiet) broadcastQueues();
+}
+
+function newRoomId(prefix) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function launchFromQueue(b, settings) {
+  const take = b.entries.slice(0, settings.players);
+  b.entries = b.entries.slice(take.length);
+  if (!b.entries.length) { if (b.timer) clearTimeout(b.timer); delete quickQueues[b.key]; }
+  else armQueueOffer(b);
+  const botCount = Math.max(0, settings.players - take.length);
+  launchGame(newRoomId("room"), take, Object.assign({}, settings), botCount);
+  broadcastQueues();
 }
 
 // ---------------------------------------------------------------------
-// Custom match lobbies - host picks player count (2-6), gets a short
-// shareable code, friends join with the code, host starts whenever ready
-// (remaining open slots get filled with bots).
+// Custom match lobbies - host controls every setting; the server validates
+// every change and rejects changes from anyone else.
 // ---------------------------------------------------------------------
 function generateLobbyCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no ambiguous chars
@@ -490,13 +710,16 @@ function generateLobbyCode() {
 }
 
 function lobbySummary(lobby) {
+  const s = lobby.settings;
   return {
     code: lobby.code,
-    maxPlayers: lobby.maxPlayers,
-    mode: lobby.mode,
-    teamSize: lobby.teamSize,
     hostId: lobby.hostId,
-    players: lobby.sockets.map((s) => ({ id: s.id, name: s.displayName || "Player" }))
+    settings: Object.assign({}, s),
+    // legacy fields kept so older clients still render the lobby
+    maxPlayers: s.players,
+    mode: s.format,
+    teamSize: s.teamSize,
+    players: lobby.sockets.map((sock) => ({ id: sock.id, name: sock.displayName || "Player" }))
   };
 }
 
@@ -508,7 +731,7 @@ function removeSocketFromLobby(socket) {
   const code = socket.customLobbyCode;
   if (!code) return;
   const lobby = customLobbies[code];
-  if (!lobby) return;
+  if (!lobby) { socket.customLobbyCode = null; return; }
 
   lobby.sockets = lobby.sockets.filter((s) => s.id !== socket.id);
   socket.leave(`lobby-${code}`);
@@ -525,69 +748,110 @@ function removeSocketFromLobby(socket) {
 }
 
 io.on("connection", (socket) => {
-  // ---- Quick match (Play Online) ----
-  socket.on("findMatch", ({ soloMode, displayName, maxPlayers, difficulty }) => {
-    socket.displayName = (displayName || "Player").toString().slice(0, 24);
+  // ---- Solo vs bots and Quick Match ----
+  socket.on("findMatch", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    socket.displayName = cleanName(raw.displayName);
+    socket.supportsRules = !!raw.rulesFlow;
+    removeSocketFromLobby(socket);
+    removeFromQueue(socket, true);
 
-    if (soloMode) {
-      const roomId = `room-${Date.now()}-${socket.id}`;
-      launchGame(roomId, [socket], clampMaxPlayers(maxPlayers || 4), undefined, undefined, difficulty);
+    if (raw.soloMode) {
+      let bots = Math.floor(Number(raw.bots));
+      if (!Number.isFinite(bots)) bots = 3;
+      bots = Math.max(1, Math.min(5, bots));
+      const settings = sanitizeSettings({
+        gameMode: raw.gameMode, format: "ffa", teamSize: 2, players: bots + 1,
+        countries: raw.countries, map: raw.map, difficulty: raw.difficulty, bots
+      }, { minPlayers: 2 });
+      if (!settings) { socket.emit("setupError", { message: "That game mode is not available yet." }); return; }
+      settings.bots = bots;
+      launchGame(newRoomId("room"), [socket], settings, bots);
       return;
     }
 
-    // all quick-match players in the current queue must share one room size;
-    // the first player in an empty queue sets it for that match
-    if (queue.length === 0) {
-      queueMaxPlayers = clampMaxPlayers(maxPlayers || 4);
-      queueDifficulty = difficulty;
-    }
+    const requested = raw.gameMode !== undefined ? raw.gameMode : "rapid";
+    if (!modeAvailable(requested)) { socket.emit("queueError", { message: "That game mode is not available yet." }); return; }
+    const settings = sanitizeSettings({
+      gameMode: "rapid",
+      format: "ffa", teamSize: 2,
+      players: raw.players !== undefined ? raw.players : raw.maxPlayers,
+      countries: raw.countries, map: raw.map, difficulty: raw.difficulty
+    }, { minPlayers: 2 });
+    settings.gameMode = requested;
 
-    queue.push(socket);
-    socket.emit("waiting", { current: queue.length, needed: queueMaxPlayers });
-
-    if (queue.length >= queueMaxPlayers) {
-      clearTimeout(queueTimer);
-      queueTimer = null;
-      startMatch();
-    } else if (!queueTimer) {
-      // wait up to 10s for more players, then fill rest with bots
-      queueTimer = setTimeout(() => {
-        queueTimer = null;
-        if (queue.length > 0) startMatch();
-      }, QUICK_MATCH_WAIT_MS);
+    const key = quickKey(settings);
+    const b = quickQueues[key] || (quickQueues[key] = { key, settings: Object.assign({}, settings), entries: [], timer: null });
+    if (b.entries.includes(socket)) { broadcastQueues(); return; }
+    b.entries.push(socket);
+    if (b.entries.length >= b.settings.players) {
+      launchFromQueue(b, b.settings);
+    } else {
+      broadcastQueues();
+      if (!b.timer) armQueueOffer(b);
     }
   });
 
-  // ---- Custom match: create a private lobby with a shareable code ----
-  socket.on("createCustomMatch", ({ displayName, maxPlayers, mode, teamSize }) => {
-    socket.displayName = (displayName || "Player").toString().slice(0, 24);
-    removeSocketFromLobby(socket); // in case they were already in one
+  // Wait or accept bots after the 30 s offer. Bots are never added without this.
+  socket.on("queueChoice", (payload) => {
+    const choice = payload && payload.choice;
+    for (const key in quickQueues) {
+      const b = quickQueues[key];
+      const i = b.entries.indexOf(socket);
+      if (i < 0) continue;
+      if (choice === "bots") {
+        b.entries.splice(i, 1);
+        if (!b.entries.length) { if (b.timer) clearTimeout(b.timer); delete quickQueues[key]; }
+        else armQueueOffer(b);
+        const settings = Object.assign({}, b.settings);
+        const botCount = Math.max(0, settings.players - 1);
+        launchGame(newRoomId("room"), [socket], settings, botCount);
+        broadcastQueues();
+      } else {
+        socket.emit("queueWaiting", { key, count: b.entries.length, needed: b.settings.players });
+      }
+      return;
+    }
+  });
 
+  socket.on("cancelQueue", () => {
+    removeFromQueue(socket);
+    socket.emit("queueLeft", {});
+  });
+
+  // ---- Rules screen acknowledged ----
+  socket.on("rulesReady", (payload) => {
+    const roomId = payload && payload.roomId;
+    const game = rooms[roomId];
+    if (!game || game.phase !== "rules" || !game.players[socket.id] || game.players[socket.id].isBot) return;
+    game.rulesReady.add(socket.id);
+    checkRulesReady(game);
+  });
+
+  // ---- Custom match: create a private lobby with a shareable code ----
+  socket.on("createCustomMatch", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    socket.displayName = cleanName(raw.displayName);
+    socket.supportsRules = !!raw.rulesFlow;
+    removeSocketFromLobby(socket);
+    removeFromQueue(socket);
+
+    const settings = sanitizeSettings(raw.settings || raw, { minPlayers: 2, defaultBots: 1 });
+    if (!settings) { socket.emit("customMatchError", { message: "That game mode is not available yet." }); return; }
     const code = generateLobbyCode();
-    const lobbyMode = clampMode(mode);
-    const lobbyTeamSize = clampTeamSize(teamSize);
-    const lobby = {
-      code,
-      hostId: socket.id,
-      mode: lobbyMode,
-      teamSize: lobbyTeamSize,
-      maxPlayers:
-        lobbyMode === "teams"
-          ? clampTeamMaxPlayers(maxPlayers, lobbyTeamSize)
-          : clampMaxPlayers(maxPlayers || 4),
-      sockets: [socket]
-    };
+    const lobby = { code, hostId: socket.id, settings, sockets: [socket] };
     customLobbies[code] = lobby;
     socket.customLobbyCode = code;
     socket.join(`lobby-${code}`);
-
     socket.emit("customMatchCreated", lobbySummary(lobby));
   });
 
   // ---- Custom match: join an existing lobby by code ----
-  socket.on("joinCustomMatch", ({ code, displayName }) => {
-    socket.displayName = (displayName || "Player").toString().slice(0, 24);
-    code = (code || "").toString().trim().toUpperCase();
+  socket.on("joinCustomMatch", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    socket.displayName = cleanName(raw.displayName);
+    socket.supportsRules = !!raw.rulesFlow;
+    let code = (raw.code || "").toString().trim().toUpperCase();
     const lobby = customLobbies[code];
 
     if (!lobby) {
@@ -595,34 +859,69 @@ io.on("connection", (socket) => {
       return;
     }
     if (lobby.sockets.find((s) => s.id === socket.id)) return; // already in it
-    if (lobby.sockets.length >= lobby.maxPlayers) {
+    if (lobby.sockets.length >= lobby.settings.players) {
       socket.emit("customMatchError", { message: "That match is already full." });
       return;
     }
+    // 18 countries is only offered for up to 4 players: joining as the 5th
+    // automatically moves the lobby to the 24-country set.
+    if (lobby.settings.countries === 18 && lobby.sockets.length >= 4) {
+      lobby.settings = sanitizeSettings(Object.assign({}, lobby.settings, { countries: 24 }), { minPlayers: 2 });
+    }
 
     removeSocketFromLobby(socket); // leave any previous lobby first
+    removeFromQueue(socket);
     lobby.sockets.push(socket);
     socket.customLobbyCode = code;
     socket.join(`lobby-${code}`);
-
     broadcastLobby(lobby);
   });
 
-  // ---- Custom match: host starts the game (fills remaining slots with bots) ----
-  socket.on("startCustomMatch", ({ code }) => {
-    code = (code || "").toString().trim().toUpperCase();
+  // ---- Custom match: host-only settings change (mode, format, teams, players, countries, map, bots) ----
+  socket.on("updateCustomMatch", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    const code = (raw.code || "").toString().trim().toUpperCase();
+    const lobby = customLobbies[code];
+    if (!lobby) { socket.emit("customMatchError", { message: "That lobby no longer exists." }); return; }
+    if (lobby.hostId !== socket.id) {
+      socket.emit("customMatchError", { message: "Only the host can change match settings." });
+      return;
+    }
+    const humans = lobby.sockets.length;
+    const merged = Object.assign({}, lobby.settings, raw.settings && typeof raw.settings === "object" ? raw.settings : {});
+    const next = sanitizeSettings(merged, { minPlayers: Math.max(2, humans), defaultBots: lobby.settings.bots });
+    if (!next) { socket.emit("customMatchError", { message: "That game mode is not available yet." }); return; }
+    lobby.settings = next;
+    broadcastLobby(lobby);
+  });
+
+  // ---- Custom match: host starts; exactly the requested number of bots is added ----
+  socket.on("startCustomMatch", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    const code = (raw.code || "").toString().trim().toUpperCase();
     const lobby = customLobbies[code];
     if (!lobby) return;
     if (lobby.hostId !== socket.id) {
       socket.emit("customMatchError", { message: "Only the host can start the match." });
       return;
     }
-
+    const s = lobby.settings;
     const humans = lobby.sockets.slice();
-    humans.forEach((s) => { s.customLobbyCode = null; s.leave(`lobby-${code}`); });
-    delete customLobbies[code];
+    const bots = Math.max(0, Math.min(s.bots, s.players - humans.length));
+    const total = humans.length + bots;
+    if (total < 2) {
+      socket.emit("customMatchError", { message: "Need at least 2 players — wait for someone to join or add a bot." });
+      return;
+    }
+    if (s.format === "teams" && (total % s.teamSize !== 0 || total < s.teamSize * 2)) {
+      socket.emit("customMatchError", { message: `Team Up needs a total player count that is a multiple of ${s.teamSize} (at least 2 teams). Adjust the bots to start.` });
+      return;
+    }
 
-    launchGame(`room-${code}-${Date.now()}`, humans, lobby.maxPlayers, lobby.mode, lobby.teamSize);
+    humans.forEach((sock) => { sock.customLobbyCode = null; sock.leave(`lobby-${code}`); });
+    delete customLobbies[code];
+    const gameSettings = Object.assign({}, s, { players: total });
+    launchGame(newRoomId(`room-${code}`), humans, gameSettings, bots);
   });
 
   socket.on("leaveCustomMatch", () => {
@@ -642,6 +941,12 @@ io.on("connection", (socket) => {
     game.players[socket.id].alive = false;
     socket.leave(roomId);
 
+    if (game.phase === "rules") {
+      game.rulesReady.add(socket.id);
+      checkRulesReady(game);
+      return;
+    }
+
     const result = checkGameOver(game);
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
@@ -651,14 +956,18 @@ io.on("connection", (socket) => {
         teamMode: game.mode === "teams"
       });
       clearInterval(game.interval);
+      if (game.rulesTimer) clearTimeout(game.rulesTimer);
       delete rooms[roomId];
     }
   });
 
   // ---- In-game attack/reinforce ----
-  socket.on("attack", ({ roomId, from, to, amount }) => {
+  socket.on("attack", (payload) => {
+    const { roomId, from, to, amount } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
-    if (!game) return;
+    if (!game || game.phase !== "play") return;
+    const me = game.players[socket.id];
+    if (!me || !me.alive) return;
     if (game.owners[from] !== socket.id) return;
     resolveAttack(game, from, to, amount);
   });
@@ -667,13 +976,14 @@ io.on("connection", (socket) => {
   // A trade really swaps ownership on the server: the traded states change
   // owner immediately (colour, attack authority, reinforce/attack rules and
   // rocket colour all follow the new owner) and the troops stay on each state.
-  const TRADE_TTL_MS = 25000;
   const toIdList = (a) => (Array.isArray(a) ? a : a ? Object.values(a) : []).map(Number).filter((n) => Number.isInteger(n));
 
-  socket.on("tradeOffer", ({ roomId, offerId, from, to, give, get, giveTroops, getTroops }) => {
+  socket.on("tradeOffer", (payload) => {
+    const { roomId, offerId, from, to, give, get, giveTroops, getTroops } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
-    if (!game || !offerId || from !== socket.id) return;
-    if (!game.players[from] || !game.players[to] || from === to) return;
+    if (!game || game.phase !== "play" || !offerId || from !== socket.id) return;
+    if (typeof offerId !== "string") return;
+    if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
     const toCount = (n) => Math.min(MAX_TROOPS, Math.max(0, Math.floor(Number(n) || 0)));
     game.tradeOffers[offerId] = { offerId, from, to, give: toIdList(give), get: toIdList(get), giveTroops: toCount(giveTroops), getTroops: toCount(getTroops), ts: Date.now() };
     // drop stale offers so the table can't grow forever
@@ -682,9 +992,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("tradeResponse", ({ roomId, offerId, accept }) => {
+  socket.on("tradeResponse", (payload) => {
+    const { roomId, offerId, accept } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
-    if (!game) return;
+    if (!game || game.phase !== "play") return;
     const offer = game.tradeOffers[offerId];
     if (!offer) {
       if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "The offer is no longer available." });
@@ -766,7 +1077,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
-    queue = queue.filter((s) => s.id !== socket.id);
+    removeFromQueue(socket);
     removeSocketFromLobby(socket);
 
     for (const roomId in rooms) {
@@ -777,13 +1088,17 @@ io.on("connection", (socket) => {
           if (game.owners[tId] === socket.id) game.owners[tId] = null;
         }
         if (game.players[socket.id]) game.players[socket.id].alive = false;
+        if (game.phase === "rules") {
+          game.rulesReady.add(socket.id);
+          checkRulesReady(game);
+        }
       }
     }
   });
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
-app.get("/version", (req, res) => res.send("State Conquest server - troops-swap + troop trades v4 + neutral troops 30-120 + corner spawns + 90s protection + smart bots"));
+app.get("/version", (req, res) => res.send("State Conquest server - v5 setup: modes gated, countries 18/24/30/36, fair spawns, Solo/Quick/Custom with server-validated settings, rules screen, queue wait-or-bots offer (no auto-bots)"));
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));

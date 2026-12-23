@@ -1,17 +1,22 @@
 # State Conquest — Setup Guide
 
-## What you have
-- `server/` — the multiplayer game server (Node.js + Socket.io)
-- `client/index.html` — the game itself (single HTML file, works in any browser)
+## What's in this repo
 
-## Step 0 — Set up Firebase (accounts, leaderboard, stats)
-The game now uses Firebase for sign-in, saved stats, and the leaderboard. Your config is
-already in `client/index.html`, but you need to turn on two things in the Firebase console
-(https://console.firebase.google.com → your project `councure-the-state`):
+- `index.html` — the whole game client (single file, any modern browser)
+- `server/server.js` — Node.js + Socket.IO multiplayer server (authoritative game rules)
+- `firebase.json`, `.firebaserc` — Firebase Hosting config for project `councure-the-state`
 
-1. **Authentication** → Sign-in method → enable **Email/Password**.
-2. **Realtime Database** → Rules tab → use rules like this (lets any signed-in user read
-   the leaderboard, but only write their own profile):
+The client talks to the server set by `SERVER_URL` at the top of the main script in `index.html`
+(override with `?server=https://your-url` in the address bar for testing).
+
+## Step 0 — Firebase (accounts, saved stats, history)
+
+In the [Firebase console](https://console.firebase.google.com) for project `councure-the-state`:
+
+1. **Authentication → Sign-in method**: enable **Email/Password** (and **Google** if you offer it).
+2. **Realtime Database → Rules**: publish rules that let signed-in users read the leaderboard and only
+   write their own profile/history:
+
 ```json
 {
   "rules": {
@@ -24,55 +29,83 @@ already in `client/index.html`, but you need to turn on two things in the Fireba
   }
 }
 ```
-Click **Publish**. Without this, sign-up/sign-in will work but reading/writing stats will fail.
 
-## Step 1 — Deploy the server (so phones can connect to each other)
-1. Push the `server/` folder to a GitHub repo.
-2. Go to https://render.com (free tier) → "New Web Service" → connect your repo.
-   - Build command: `npm install`
-   - Start command: `node server.js`
-3. Render gives you a URL like `https://state-conquest.onrender.com`.
+> Client-side `recordGameResult` still writes `users/{uid}/history`. Server-written results (so a
+> modified client cannot forge wins) need a Firebase service account on the server — planned as a
+> separate hardening step (`FIREBASE_SERVICE_ACCOUNT` env var on Render).
 
-## Step 2 — Point the client at your server
-In `client/index.html`, change this line near the top of the `<script>`:
-```js
-const SERVER_URL = "https://YOUR-SERVER-URL.onrender.com";
-```
-to your real Render URL.
+## Step 1 — Deploy the server (Render)
 
-## Step 3 — Test it in a browser first
-Just open `client/index.html` in Chrome/Firefox (or serve it with any static host) —
-open it in two browser tabs to simulate two players.
+The server is a normal Node service:
 
-## Step 4 — Turn it into an Android APK (using Capacitor)
-On your own computer (needs Node.js + Android Studio installed):
+- **Root directory**: `server`
+- **Build command**: `npm install`
+- **Start command**: `npm start` (runs `node server.js`)
+- **Health check**: `GET /version` returns a short version string
 
-```bash
-npm init -y
-npm install @capacitor/core @capacitor/cli @capacitor/android
-npx cap init "State Conquest" "com.yourname.stateconquest"
-mkdir www
-cp client/index.html www/
-npx cap add android
-npx cap open android
-```
+Optional environment variables (defaults in parentheses):
 
-This opens the project in **Android Studio**. From there:
-- `Build > Generate Signed Bundle / APK` → choose APK → create a new keystore (keep it safe, you need it for every future update) → Build.
-- Your `.apk` will be in `android/app/release/`.
+| Variable | Meaning |
+| --- | --- |
+| `PORT` | Port to listen on (Render sets this automatically) |
+| `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
+| `RULES_WAIT_MS` (20000) | Max time on the rules screen before the match starts anyway |
 
-## Step 5 — Publish to Google Play
-1. Create a Google Play Developer account (one-time $25 fee): https://play.google.com/console
-2. Create a new app, upload your signed APK/AAB, fill in store listing (title, screenshots, description, privacy policy URL).
-3. Submit for review (usually a few days).
+Quick Match **never** adds bots on its own: after the wait timer the player is offered
+"Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
 
-## Notes / limitations of this MVP
-- Grid map only (not fancy hex shapes) — easy to reskin with better art later.
-- Bots use simple AI; can be made smarter.
-- Accounts are email/password via Firebase Auth; wins and games played are saved per-account
-  in Firebase Realtime Database and shown on a leaderboard (top 20 by wins).
-- No formal alliance system — it's free-for-all; "alliances" are just players agreeing verbally/in-game not to attack each other.
+**Deploy order matters:** push to GitHub/Render first, confirm `https://concure-state.onrender.com/version`
+shows the new version, then publish the client. The new client relies on the new server's
+rules handshake and setup protocol.
 
-## Want me to extend it?
-I can add: real hex-grid map, chat/alliance requests, password reset / Google sign-in,
-better graphics, or sound — just tell me which.
+## Step 2 — Publish the client
+
+- **Firebase Hosting**: `firebase deploy --only hosting --project councure-the-state`
+- **Netlify**: site `statecounquestcom` serves the same `index.html`
+
+Both hosts must serve the same `index.html` as the repo root.
+
+## Step 3 — What to test
+
+### Solo
+Menu → **Play Solo** → pick Game Mode, Bots (1–5), Countries (18 / 24 / 30 / 36), Map, Bot difficulty →
+**Start Solo Game** → rules screen → **Let's Play**.
+
+- Only **Rapid** is enabled in this build; Mastermind, Shadow War and Diplomacy show **Coming soon**.
+- 18 countries is disabled for 5–6 players (pick 24/30/36); the server enforces the same rule.
+- Your last choices are remembered on the device (`sc_setup` in localStorage) and restored on reload.
+- You should get 1 human + N bots with equal starting armies, one state each, spaced across the map.
+
+### Quick Match
+Menu → **Play Online** (Quick Match) → pick Game Mode, Players, Countries, Map, Bot difficulty →
+**Find Match**.
+
+- You are only matched with players who chose **exactly the same** mode, players, countries, map and difficulty.
+- Waiting screen shows the chosen summary and `x/y` players with **Cancel**.
+- After 30 s you get the offer: **Add Bots & Start** (fills only the missing slots) or **Keep Waiting**
+  (stays queued, asked again later). Nothing is auto-filled.
+
+### Custom Match
+Menu → **Custom Match** → choose every setting (Game Mode, Free For All or Team Up, team size,
+players, bots to add, countries, map, bot difficulty) → **Create Match** → share the 5-character code.
+
+- The **host** can edit every setting inside the lobby; other players see a read-only summary that
+  updates live. Non-host changes and non-host start attempts are rejected by the server.
+- Team Up only allows totals that are a multiple of the team size (e.g. 2/team → 4 or 6 players).
+- Bots to add are capped by the slots left after humans join; the host presses **Start Match**.
+- Joining with a bad/expired code shows an error and keeps you on the setup screen.
+
+### Rules screen
+Every match (Solo, Quick, Custom) shows the rules for the chosen mode first. **Let's Play** sends
+`rulesReady`; the match starts when everyone is ready (the server starts it after 20 s at most).
+Game timers/protection begin only when the rules screen closes.
+
+## Notes / limitations
+
+- Rapid (current rules): continuous +1 troop/sec growth, real-time marching, 90 s opening protection
+  where you can only expand into neutral states, then attacks on players (attackers must outnumber
+  defenders), last side holding states wins. Team Up teammates share a colour and can reinforce each other.
+- Mastermind, Shadow War and Diplomacy are next in the build order; their buttons unlock as each
+  server engine lands.
+- Player names are rendered as plain text everywhere in lobbies and history (HTML is never parsed).
+- Accounts are Firebase Auth; stats, games played, history and leaderboard live in the Realtime Database.

@@ -447,6 +447,58 @@
     .diffRow { gap:6px; }
     .diffRow button { padding:8px 10px; font-size:11px; }
   }
+
+  /* --- Setup & matchmaking additions (Step B) --- */
+  #gameModeRow { display:grid; grid-template-columns:1fr 1fr; gap:8px; width:100%; }
+  .modeCard.soon { opacity:.42; cursor:not-allowed; }
+  .modeCard.soon:hover { transform:none; filter:none; }
+  .soonTag { font-size:8px; letter-spacing:.7px; padding:1px 6px; border-radius:999px; border:1px solid rgba(242,201,107,.35); color:var(--gold-bright); }
+  .countBtn:disabled, .countBtn.disabled { opacity:.32; cursor:not-allowed; transform:none; filter:none; box-shadow:none; }
+  .countBtn:disabled:hover { transform:none; filter:none; }
+  .setupHint { font-size:10.5px; color:var(--muted); min-height:13px; letter-spacing:.2px; }
+  .setupActions { display:flex; flex-direction:column; align-items:center; gap:8px; width:100%; }
+  #customJoinWrap { display:flex; flex-direction:column; align-items:center; gap:8px; width:100%; }
+  #quickWaitScreen {
+    display:none; flex-direction:column; align-items:center; justify-content:flex-start;
+    height:100%; gap:12px; padding:24px 16px; text-align:center; overflow-y:auto; position:relative; z-index:1;
+    padding-top:max(24px, env(safe-area-inset-top)); padding-bottom:max(24px, env(safe-area-inset-bottom));
+  }
+  #quickWaitScreen h1 {
+    font-size:clamp(22px, 6vw, 28px); line-height:1.15;
+    background:linear-gradient(180deg, var(--gold-bright), var(--gold));
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .waitPanel { width:min(100%, 400px); }
+  .waitSummary { color:var(--muted); font-size:12px; line-height:1.45; }
+  .waitCount { font-family:'Cinzel', serif; font-weight:700; font-size:clamp(30px, 10vw, 44px); color:var(--gold-bright); letter-spacing:2px; }
+  .waitHint { color:var(--muted); font-size:12px; line-height:1.4; }
+  #queueOfferBox { width:100%; display:flex; flex-direction:column; align-items:center; gap:8px; padding:12px; border:1px solid rgba(242,201,107,.45); border-radius:12px; background:rgba(242,201,107,.07); font-size:12.5px; line-height:1.4; }
+  #queueOfferBox button { width:100%; min-height:44px; padding:10px 12px; font-size:12px; border-radius:10px; }
+  #rulesScreen {
+    position:fixed; inset:0; z-index:95; display:none; flex-direction:column; align-items:center; justify-content:center;
+    padding:18px 14px; overflow-y:auto; background:rgba(4,8,14,.91); backdrop-filter:blur(6px); color:var(--parchment); text-align:center;
+  }
+  #rulesScreen h2 {
+    font-family:'Cinzel', serif; font-size:clamp(19px, 5.5vw, 24px); letter-spacing:1px;
+    background:linear-gradient(180deg, var(--gold-bright), var(--gold)); -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .screenPanel.rulesPanel { width:min(100%, 440px); padding:20px 18px; gap:12px; margin:0; }
+  #rulesBody { width:100%; text-align:left; font-size:12.5px; line-height:1.55; color:var(--parchment); }
+  #rulesBody ul { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px; }
+  #rulesBody li::marker { color:var(--gold); }
+  #rulesStatus { font-size:11px; color:var(--muted); line-height:1.4; min-height:14px; }
+  .rulesPanel > button { width:100%; min-height:46px; }
+  #lobbySettings { width:100%; display:flex; flex-direction:column; gap:6px; }
+  .lobbySettingsRead { font-size:11.5px; line-height:1.45; color:var(--muted); padding:7px 9px; border-radius:8px; background:rgba(255,255,255,.04); border:1px solid rgba(212,169,74,.16); text-align:left; }
+  .lobbyField { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; letter-spacing:.6px; text-transform:uppercase; color:var(--gold); font-family:'Cinzel', serif; text-align:left; }
+  .lobbyField select { flex:0 1 55%; min-width:0; width:55%; background:rgba(10,14,22,.78); color:var(--parchment); border:1px solid rgba(212,169,74,.3); border-radius:8px; padding:6px 8px; font:600 12px 'Inter',sans-serif; text-transform:none; letter-spacing:0; }
+  .lobbyEditLabel { font-size:9.5px; letter-spacing:1.4px; color:var(--muted); text-transform:uppercase; font-family:'Cinzel', serif; margin-top:2px; text-align:left; }
+  @media (max-width:640px) {
+    #quickWaitScreen { padding:16px 14px; padding-top:max(16px, env(safe-area-inset-top)); padding-bottom:max(16px, env(safe-area-inset-bottom)); }
+    #rulesScreen { padding:12px 10px; }
+    .screenPanel.rulesPanel { padding:16px 14px; gap:10px; }
+    #gameModeRow { gap:7px; }
+  }
 </style>
 </head>
 <body>
@@ -516,31 +568,66 @@
 <div id="customSetupScreen">
   <h1>
     <span class="titleBadge"><svg class="titleIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h4M8 9v4"/><path d="M15.5 12h.01M18 10h.01"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59c-.01.05-.01.1-.02.15C2.6 9.42 2 14.46 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.41.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.6-6.58-.69-7.26-.01-.05-.01-.1-.02-.15A4 4 0 0 0 17.32 5z"/></svg></span>
-    <span class="titleText">Custom Match</span>
+    <span class="titleText" id="setupTitle">Custom Match</span>
   </h1>
   <div class="menuPanel screenPanel setupPanel">
   <div class="fieldGroup">
-    <div id="setupSectionLabel" class="sectionLabel">Game Mode</div>
+    <div class="sectionLabel">Game Mode</div>
+    <div class="modeRow" id="gameModeRow"></div>
+  </div>
+  <div class="fieldGroup" id="setupFormatGroup">
+    <div class="sectionLabel">Format</div>
     <div class="modeRow" id="modeRow"></div>
     <div class="teamSizeRow" id="teamSizeRow" style="display:none;"></div>
   </div>
-  <div class="fieldGroup">
-    <div id="setupSectionLabel2" class="sectionLabel">Players</div>
+  <div class="fieldGroup" id="setupPlayersGroup">
+    <div id="setupPlayersLabel" class="sectionLabel">Players</div>
     <div class="playerCountRow" id="playerCountRow"></div>
   </div>
-  <div class="fieldGroup">
-    <div class="mapLabel">Map</div><div class="mapRow"></div>
+  <div class="fieldGroup" id="setupBotsGroup">
+    <div id="setupBotsLabel" class="sectionLabel">Bots</div>
+    <div class="playerCountRow" id="botCountRow"></div>
+  </div>
+  <div class="fieldGroup" id="setupCountriesGroup">
+    <div class="sectionLabel">Countries</div>
+    <div class="playerCountRow" id="countryCountRow"></div>
+    <div id="setupCountriesHint" class="setupHint"></div>
+  </div>
+  <div class="fieldGroup" id="setupMapGroup">
+    <div class="mapLabel">Map</div>
+    <div class="mapRow" id="setupMapRow"></div>
+  </div>
+  <div class="fieldGroup" id="setupDiffGroup">
+    <div class="mapLabel">Bot Difficulty</div>
+    <div class="diffRow" id="setupDiffRow"></div>
   </div>
   <div class="fieldGroup setupActions">
-    <button id="createCustomBtn"><svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Create Match</button>
-    <div id="customDivider">or join with code</div>
-    <div class="joinRow">
-      <input id="joinCodeInput" type="text" placeholder="CODE" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Match code" />
-      <button id="joinCustomBtn"><svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>Join</button>
+    <button id="setupStartBtn" type="button">Start</button>
+    <div id="customJoinWrap">
+      <div id="customDivider">or join with code</div>
+      <div class="joinRow">
+        <input id="joinCodeInput" type="text" placeholder="CODE" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Match code" />
+        <button id="joinCustomBtn" type="button"><svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>Join</button>
+      </div>
     </div>
     <div id="customError"></div>
-    <button id="backFromCustomSetupBtn" class="ghostBtn"><svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>Back</button>
+    <button id="backFromCustomSetupBtn" type="button" class="ghostBtn"><svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>Back</button>
   </div>
+  </div>
+</div>
+
+<div id="quickWaitScreen">
+  <h1>⚡ Quick Match</h1>
+  <div class="menuPanel screenPanel waitPanel">
+    <div id="waitSummary" class="waitSummary"></div>
+    <div id="waitCount" class="waitCount">1/4</div>
+    <div id="waitHint" class="waitHint">Waiting for players with the same choices…</div>
+    <div id="queueOfferBox" style="display:none;">
+      <div id="queueOfferText"></div>
+      <button id="queueBotsBtn" type="button">Add Bots &amp; Start</button>
+      <button id="queueKeepBtn" type="button" class="secondary">Keep Waiting</button>
+    </div>
+    <button id="cancelQueueBtn" type="button" class="secondary">Cancel</button>
   </div>
 </div>
 
@@ -549,11 +636,21 @@
   <div class="menuPanel screenPanel lobbyPanel">
   <div id="lobbyCodeDisplay"></div>
   <div id="lobbyPlayerList"></div>
+  <div id="lobbySettings"></div>
   <div id="lobbyHint"></div>
   <div class="lobbyActions">
-    <button id="startCustomBtn">Start Match</button>
-    <button id="leaveLobbyBtn" class="secondary">Leave Lobby</button>
+    <button id="startCustomBtn" type="button">Start Match</button>
+    <button id="leaveLobbyBtn" type="button" class="secondary">Leave Lobby</button>
   </div>
+  </div>
+</div>
+
+<div id="rulesScreen" role="dialog" aria-modal="true" aria-labelledby="rulesTitle">
+  <div class="menuPanel screenPanel rulesPanel">
+    <h2 id="rulesTitle">Rules</h2>
+    <div id="rulesBody"></div>
+    <div id="rulesStatus" aria-live="polite"></div>
+    <button id="rulesReadyBtn" type="button">Let's Play</button>
   </div>
 </div>
 
@@ -654,12 +751,101 @@ const lobbyHint = document.getElementById("lobbyHint");
 let selectedPlayerCount = 4;
 let selectedMode = "ffa";      // "ffa" | "teams"
 let selectedTeamSize = 2;      // 2 or 3 players per team (teams mode only)
+let selectedGameMode = "rapid";
+let selectedCountryCount = 24;
+let soloBots = 3;              // Solo: 1-5 bots (plus you)
+let customBots = 1;            // Custom: bots the host adds at start (0..players-1)
+let setupContext = "custom";   // "solo" | "quick" | "custom"
+let setupDifficulty = "normal";
 let myLobbyCode = null;
 let currentLobbyData = null;
 let isLobbyHost = false;
 
 const modeRow = document.getElementById("modeRow");
 const teamSizeRow = document.getElementById("teamSizeRow");
+const setupTitle = document.getElementById("setupTitle");
+const gameModeRow = document.getElementById("gameModeRow");
+const setupFormatGroup = document.getElementById("setupFormatGroup");
+const setupPlayersGroup = document.getElementById("setupPlayersGroup");
+const setupBotsGroup = document.getElementById("setupBotsGroup");
+const setupPlayersLabel = document.getElementById("setupPlayersLabel");
+const setupBotsLabel = document.getElementById("setupBotsLabel");
+const botCountRow = document.getElementById("botCountRow");
+const countryCountRow = document.getElementById("countryCountRow");
+const setupCountriesHint = document.getElementById("setupCountriesHint");
+const setupDiffRow = document.getElementById("setupDiffRow");
+const setupStartBtn = document.getElementById("setupStartBtn");
+const customJoinWrap = document.getElementById("customJoinWrap");
+const lobbySettings = document.getElementById("lobbySettings");
+const quickWaitScreen = document.getElementById("quickWaitScreen");
+const waitSummary = document.getElementById("waitSummary");
+const waitCount = document.getElementById("waitCount");
+const waitHint = document.getElementById("waitHint");
+const queueOfferBox = document.getElementById("queueOfferBox");
+const queueOfferText = document.getElementById("queueOfferText");
+const queueBotsBtn = document.getElementById("queueBotsBtn");
+const queueKeepBtn = document.getElementById("queueKeepBtn");
+const cancelQueueBtn = document.getElementById("cancelQueueBtn");
+const rulesScreen = document.getElementById("rulesScreen");
+const rulesTitle = document.getElementById("rulesTitle");
+const rulesBody = document.getElementById("rulesBody");
+const rulesStatus = document.getElementById("rulesStatus");
+const rulesReadyBtn = document.getElementById("rulesReadyBtn");
+
+let gamePhase = "none";        // "rules" | "play" | "over"
+let rulesCountdown = null;
+
+// ---- Game modes ---------------------------------------------------------
+// A mode unlocks only when its server rules engine exists; buttons for modes
+// the server does not implement yet are visibly disabled ("Coming soon").
+const AVAILABLE_GAME_MODES = ["rapid"];
+const ICON_BOLT = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
+const ICON_MIND = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5.6 1.2.6 2.2h6c0-1 0-1.7.6-2.2A6 6 0 0 0 12 3z"/></svg>';
+const ICON_EYE = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
+const ICON_DOVE = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 5c-2 3-5 4-8 4l-3-3-3 3c0 5 3 9 8 10 4-1 6-4 6-8 0-2 0-4 0-6z"/><path d="M7 9 3 7l3 4"/></svg>';
+const GAME_MODE_INFO = {
+  rapid: {
+    name: "Rapid", icon: ICON_BOLT, desc: "Real-time growth, travel time and 90s expansion phase",
+    rules: [
+      "Every state you own grows +1 troop per second.",
+      "Tap your state, then a target, then pick how many troops to send. Troops march in real time — farther targets take longer to reach.",
+      "First 1:30 (protection phase): you can only expand into empty states. Player attacks unlock when the timer runs out.",
+      "After that you can attack enemy states. Attackers must outnumber the defenders to capture the state.",
+      "In Team Up, teammates share a colour and can reinforce each other. The last side holding states wins."
+    ]
+  },
+  mastermind: {
+    name: "Mastermind", icon: ICON_MIND, desc: "30s rounds, key cities and capitals",
+    rules: [
+      "Rounds last 30 seconds; you get up to 3 orders per round. Orders resolve simultaneously and deterministically.",
+      "You may only attack neighbouring states; reinforcements travel through connected friendly land.",
+      "No player attacks in rounds 1–3. Each attacker removes one defender; defenders get +20% strength. Reinforcements resolve first, then armies crossing the same border, largest first.",
+      "Capitals are worth +4 and cut-off states +0. Losing a capital moves it to your strongest state. Trades: one offer per player per round.",
+      "Hold 3 of the 5 key cities for 3 consecutive rounds to win. After round 25, most key cities wins."
+    ]
+  },
+  shadow: {
+    name: "Shadow War", icon: ICON_EYE, desc: "40s rounds, hidden troop counts, 3 spies",
+    rules: [
+      "Rounds last 40 seconds; you get up to 3 orders per round. Orders resolve simultaneously and deterministically.",
+      "Troop counts are visible only on your own states (and your team's) and their neighbours.",
+      "You have 3 one-round spy uses to reveal hidden information. Capitals are hidden.",
+      "Losing your capital eliminates you and frees your land. No trades. The last side standing wins."
+    ]
+  },
+  diplomacy: {
+    name: "Diplomacy", icon: ICON_DOVE, desc: "60s rounds, peace pacts and private chat",
+    rules: [
+      "Rounds last 60 seconds; you get up to 2 orders per round. At least 3 sides play. Orders resolve simultaneously and deterministically.",
+      "You may offer a 3-round peace pact; if the partner breaks it, the breaker is announced and gets no growth next round.",
+      "One trade offer per player per round. Private chat is available between players.",
+      "Win by controlling at least 50% of all states. After round 25, most states wins."
+    ]
+  }
+};
+function modeIsAvailable(m) { return AVAILABLE_GAME_MODES.includes(m); }
+function modeName(m) { return (GAME_MODE_INFO[m] && GAME_MODE_INFO[m].name) || "Rapid"; }
+function difficultyName(d) { return d ? d.charAt(0).toUpperCase() + d.slice(1) : "Normal"; }
 
 // Valid total player counts for a given mode/team size:
 // - Free For All: any total from 2-6
@@ -672,61 +858,307 @@ function validTotalsFor(mode, teamSize) {
   return totals;
 }
 
-// (Re)build the player-count picker buttons for the current mode/team size
+function effectivePlayers() {
+  return setupContext === "solo" ? soloBots + 1 : selectedPlayerCount;
+}
+
+function normalizeSetup() {
+  if (!GAME_MODE_INFO[selectedGameMode] || !modeIsAvailable(selectedGameMode)) selectedGameMode = "rapid";
+  if (!["ffa", "teams"].includes(selectedMode)) selectedMode = "ffa";
+  if (setupContext !== "custom") selectedMode = "ffa";
+  if (![2, 3].includes(Number(selectedTeamSize))) selectedTeamSize = 2;
+  selectedTeamSize = Number(selectedTeamSize);
+  const totals = validTotalsFor(selectedMode, selectedTeamSize);
+  let n = Math.round(Number(selectedPlayerCount) || 4);
+  if (!totals.includes(n)) n = totals.reduce((best, t) => (Math.abs(t - n) < Math.abs(best - n) ? t : best), totals[0]);
+  selectedPlayerCount = n;
+
+  let bots = Math.round(Number(soloBots));
+  if (!Number.isFinite(bots)) bots = 3;
+  bots = Math.max(1, Math.min(5, bots));
+  if (selectedGameMode === "diplomacy") bots = Math.max(2, bots);   // 3+ sides
+  soloBots = bots;
+
+  let cb = Math.round(Number(customBots));
+  if (!Number.isFinite(cb)) cb = 0;
+  customBots = Math.max(0, Math.min(5, cb));
+  if (setupContext === "custom") customBots = Math.min(customBots, selectedPlayerCount - 1);
+
+  if (![18, 24, 30, 36].includes(Number(selectedCountryCount))) selectedCountryCount = 24;
+  selectedCountryCount = Number(selectedCountryCount);
+  // 18 countries is only offered for 2-4 players
+  if (selectedCountryCount === 18 && effectivePlayers() > 4) selectedCountryCount = 24;
+
+  if (!["easy", "normal", "hard"].includes(setupDifficulty)) setupDifficulty = "normal";
+}
+
+function saveSetup() {
+  try {
+    setStored("sc_setup", JSON.stringify({
+      gameMode: selectedGameMode, format: selectedMode, teamSize: selectedTeamSize,
+      players: selectedPlayerCount, countries: selectedCountryCount, soloBots, customBots,
+      difficulty: setupDifficulty, map: selectedMap
+    }));
+  } catch (e) {}
+  try { setStored("sc_map", selectedMap); setStored("botDifficulty", setupDifficulty); } catch (e) {}
+  try {
+    if (typeof botDifficulty !== "undefined") botDifficulty = setupDifficulty;
+    if (window.__paintMenuDifficulty) window.__paintMenuDifficulty();
+  } catch (e) {}
+}
+window.__setSetupDifficulty = (k) => {
+  if (!["easy", "normal", "hard"].includes(k)) return;
+  setupDifficulty = k;
+  if (typeof renderSetupDifficulty === "function") renderSetupDifficulty();
+  saveSetup();
+};
+
+// ---- Setup screen pickers ----
+function renderGameModeOptions() {
+  gameModeRow.replaceChildren();
+  Object.entries(GAME_MODE_INFO).forEach(([id, info]) => {
+    const available = modeIsAvailable(id);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "modeCard" + (id === selectedGameMode ? " active" : "") + (available ? "" : " soon");
+    b.disabled = !available;
+    b.title = available ? info.desc : `${info.name} is coming soon.`;
+    b.innerHTML = info.icon + `<span>${info.name}</span>` + (available ? "" : '<span class="soonTag">Coming soon</span>');
+    if (available) {
+      b.onclick = () => {
+        selectedGameMode = id;
+        normalizeSetup();
+        renderSetupScreen();
+        saveSetup();
+      };
+    }
+    gameModeRow.appendChild(b);
+  });
+}
+
+function renderFormatOptions() {
+  modeRow.replaceChildren();
+  [{ id: "ffa", label: "Free For All", icon: ICON_FFA, desc: "Every player for themselves" },
+   { id: "teams", label: "Team Up", icon: ICON_TEAMS, desc: "Teammates share a colour and can reinforce each other" }].forEach((m) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "modeCard" + (m.id === selectedMode ? " active" : "");
+    b.title = m.desc;
+    b.innerHTML = m.icon + `<span>${m.label}</span>`;
+    b.onclick = () => {
+      selectedMode = m.id;
+      normalizeSetup();
+      renderSetupScreen();
+      saveSetup();
+    };
+    modeRow.appendChild(b);
+  });
+
+  teamSizeRow.replaceChildren();
+  teamSizeRow.style.display = selectedMode === "teams" ? "flex" : "none";
+  [2, 3].forEach((size) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sizeBtn" + (size === selectedTeamSize ? " active" : "");
+    b.innerHTML = ICON_USER + `<span>${size} / team</span>`;
+    b.title = `${size} players per team`;
+    b.onclick = () => {
+      selectedTeamSize = size;
+      normalizeSetup();
+      renderSetupScreen();
+      saveSetup();
+    };
+    teamSizeRow.appendChild(b);
+  });
+}
+
 function renderPlayerCountOptions() {
   const totals = validTotalsFor(selectedMode, selectedTeamSize);
-  if (!totals.includes(selectedPlayerCount)) selectedPlayerCount = totals[totals.length - 1];
-
-  playerCountRow.innerHTML = "";
+  playerCountRow.replaceChildren();
   totals.forEach((n) => {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "countBtn" + (n === selectedPlayerCount ? " active" : "");
     b.textContent = selectedMode === "teams" ? `${n / selectedTeamSize}×${selectedTeamSize}` : n;
     b.title = selectedMode === "teams" ? `${n / selectedTeamSize} teams of ${selectedTeamSize}` : `${n} players`;
     b.onclick = () => {
       selectedPlayerCount = n;
-      [...playerCountRow.children].forEach((el) => el.classList.remove("active"));
-      b.classList.add("active");
+      normalizeSetup();
+      renderSetupScreen();
+      saveSetup();
     };
     playerCountRow.appendChild(b);
   });
 }
 
-// Inline SVG icons for the Custom Match setup controls
+function renderBotOptions() {
+  const solo = setupContext === "solo";
+  const min = solo ? 1 : 0;
+  const max = solo ? 5 : Math.max(0, selectedPlayerCount - 1);
+  const cur = solo ? soloBots : customBots;
+  botCountRow.replaceChildren();
+  for (let n = min; n <= max; n++) {
+    const disabled = solo && selectedGameMode === "diplomacy" && n < 2;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "countBtn" + (n === cur ? " active" : "") + (disabled ? " disabled" : "");
+    b.textContent = n;
+    b.disabled = disabled;
+    b.title = disabled ? "Diplomacy needs at least 2 bots (3 sides)" : (solo ? `${n} bot${n === 1 ? "" : "s"} + you` : `${n} bot${n === 1 ? "" : "s"} added when the host starts`);
+    if (!disabled) {
+      b.onclick = () => {
+        if (solo) soloBots = n; else customBots = n;
+        normalizeSetup();
+        renderSetupScreen();
+        saveSetup();
+      };
+    }
+    botCountRow.appendChild(b);
+  }
+}
+
+function renderCountryOptions() {
+  const playersNow = effectivePlayers();
+  countryCountRow.replaceChildren();
+  [18, 24, 30, 36].forEach((n) => {
+    const disabled = n === 18 && playersNow > 4;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "countBtn" + (n === selectedCountryCount ? " active" : "") + (disabled ? " disabled" : "");
+    b.textContent = n;
+    b.disabled = disabled;
+    b.title = disabled ? "18 countries is for 2–4 players" : `${n} countries`;
+    if (!disabled) {
+      b.onclick = () => {
+        selectedCountryCount = n;
+        normalizeSetup();
+        renderSetupScreen();
+        saveSetup();
+      };
+    }
+    countryCountRow.appendChild(b);
+  });
+  setupCountriesHint.textContent = playersNow > 4
+    ? "5–6 players: 18 countries is unavailable (24–36 only)."
+    : "Equal starting armies, evenly spaced across the map.";
+}
+
+function renderSetupDifficulty() {
+  setupDiffRow.replaceChildren();
+  [["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]].forEach(([k, label]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = k === setupDifficulty ? "on" : "";
+    b.onclick = () => {
+      setupDifficulty = k;
+      saveSetup();
+      renderSetupDifficulty();
+    };
+    setupDiffRow.appendChild(b);
+  });
+}
+
+function renderSetupScreen() {
+  normalizeSetup();
+  const solo = setupContext === "solo", quick = setupContext === "quick", custom = setupContext === "custom";
+  setupTitle.textContent = solo ? "Play Solo" : quick ? "Quick Match" : "Custom Match";
+  setupFormatGroup.style.display = custom ? "" : "none";
+  setupPlayersGroup.style.display = solo ? "none" : "";
+  setupBotsGroup.style.display = (solo || custom) ? "" : "none";
+  setupBotsLabel.textContent = solo ? "Bots" : "Bots to add";
+  customJoinWrap.style.display = custom ? "" : "none";
+  setupStartBtn.textContent = solo ? "Start Solo Game" : quick ? "Find Match" : "Create Match";
+
+  renderGameModeOptions();
+  renderPlayerCountOptions();
+  renderBotOptions();
+  renderCountryOptions();
+  renderSetupDifficulty();
+  renderFormatOptions();
+  if (typeof renderMapPickers === "function") renderMapPickers();
+}
+
+function setSetupContext(ctx) {
+  setupContext = ctx;
+  customError.textContent = "";
+  normalizeSetup();
+  renderSetupScreen();
+  menu.style.display = "none";
+  quickWaitScreen.style.display = "none";
+  customLobbyScreen.style.display = "none";
+  customSetupScreen.style.display = "flex";
+}
+
+// ---- Quick Match waiting screen ----
+function quickSummaryText(s) {
+  s = s || {};
+  return `${modeName(s.gameMode)} · ${s.players || selectedPlayerCount} players · ${s.countries || selectedCountryCount} countries · ${(MAPS[s.map] && MAPS[s.map].name) || "Classic"} map · ${difficultyName(s.difficulty || setupDifficulty)} bots`;
+}
+function enterQuickWait() {
+  customSetupScreen.style.display = "none";
+  menu.style.display = "none";
+  quickWaitScreen.style.display = "flex";
+  queueOfferBox.style.display = "none";
+  waitSummary.textContent = quickSummaryText({
+    gameMode: selectedGameMode, players: selectedPlayerCount, countries: selectedCountryCount,
+    map: selectedMap, difficulty: setupDifficulty
+  });
+  waitCount.textContent = `1/${selectedPlayerCount}`;
+  waitHint.textContent = "Waiting for players who picked exactly the same mode, players and countries…";
+}
+function leaveQuickWait(backToSetup) {
+  queueOfferBox.style.display = "none";
+  if (quickWaitScreen.style.display !== "none") quickWaitScreen.style.display = "none";
+  if (backToSetup) {
+    menu.style.display = "none";
+    customSetupScreen.style.display = "flex";
+    renderSetupScreen();
+  }
+}
+
+// ---- Rules screen (shown before every match, everyone must see it) ----
+function showRules(data) {
+  const s = Object.assign({}, (data && data.settings) || {}, (data && data.state && data.state.settings) || {});
+  const info = GAME_MODE_INFO[s.gameMode] || GAME_MODE_INFO.rapid;
+  rulesTitle.textContent = `${info.name} Rules`;
+  rulesBody.replaceChildren();
+  const ul = document.createElement("ul");
+  (info.rules || []).forEach((line) => { const li = document.createElement("li"); li.textContent = line; ul.appendChild(li); });
+  rulesBody.appendChild(ul);
+  rulesReadyBtn.disabled = false;
+  rulesReadyBtn.textContent = "Let's Play";
+  rulesStatus.textContent = "Read the rules, then press Let's Play. The match starts when everyone is ready (or after 20s).";
+  rulesScreen.style.display = "flex";
+  clearInterval(rulesCountdown);
+  const until = Date.now() + 20000;
+  rulesCountdown = setInterval(() => {
+    if (gamePhase !== "rules" || rulesScreen.style.display !== "flex") { clearInterval(rulesCountdown); rulesCountdown = null; return; }
+    const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    if (!rulesReadyBtn.disabled) rulesStatus.textContent = `Read the rules, then press Let's Play. Round 1 starts in ${left}s at the latest.`;
+    else rulesStatus.textContent = `Waiting for other players to get ready… Round 1 starts in ${left}s at the latest.`;
+  }, 500);
+}
+function hideRules() {
+  clearInterval(rulesCountdown);
+  rulesCountdown = null;
+  rulesScreen.style.display = "none";
+  rulesReadyBtn.disabled = false;
+  rulesReadyBtn.textContent = "Let's Play";
+  rulesStatus.textContent = "";
+}
+rulesReadyBtn.onclick = () => {
+  if (!socket || !roomId) return;
+  rulesReadyBtn.disabled = true;
+  rulesReadyBtn.textContent = "Ready ✓";
+  rulesStatus.textContent = "Waiting for other players…";
+  socket.emit("rulesReady", { roomId });
+};
+
+// Inline SVG icons for format controls
 const ICON_FFA = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
 const ICON_TEAMS = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
 const ICON_USER = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
-
-// Free For All / Team Up mode toggle
-[{ id: "ffa", label: "Free For All", icon: ICON_FFA }, { id: "teams", label: "Team Up", icon: ICON_TEAMS }].forEach((m) => {
-  const b = document.createElement("button");
-  b.className = "modeCard" + (m.id === selectedMode ? " active" : "");
-  b.innerHTML = m.icon + `<span>${m.label}</span>`;
-  b.onclick = () => {
-    selectedMode = m.id;
-    [...modeRow.children].forEach((el) => el.classList.remove("active"));
-    b.classList.add("active");
-    teamSizeRow.style.display = selectedMode === "teams" ? "flex" : "none";
-    renderPlayerCountOptions();
-  };
-  modeRow.appendChild(b);
-});
-
-// Team size (2 or 3 players per team) - only shown in Team Up mode
-[2, 3].forEach((size) => {
-  const b = document.createElement("button");
-  b.className = "sizeBtn" + (size === selectedTeamSize ? " active" : "");
-  b.innerHTML = ICON_USER + `<span>${size} / team</span>`;
-  b.onclick = () => {
-    selectedTeamSize = size;
-    [...teamSizeRow.children].forEach((el) => el.classList.remove("active"));
-    b.classList.add("active");
-    renderPlayerCountOptions();
-  };
-  teamSizeRow.appendChild(b);
-});
-
-renderPlayerCountOptions();
 
 // ---- Map themes (selected before playing, sent to the server as `map`) ----
 const MAPS = {
@@ -753,6 +1185,7 @@ function renderMapPickers() {
         selectedMap = key;
         try { setStored("sc_map", key); } catch (e) {}
         renderMapPickers();
+        saveSetup();
       };
       row.appendChild(b);
     });
@@ -789,6 +1222,32 @@ function removeStored(key) {
 // tracked and shown on the leaderboard, without any account or password.
 try { const sm = getStored("sc_map"); if (sm && MAPS[sm]) selectedMap = sm; } catch (e) {}
 renderMapPickers();
+
+// Restore the player's last setup choices (mode, format, players, countries,
+// bots, map, difficulty) once MAPS and selectedMap exist.
+(function restoreSetup() {
+  let saved = null;
+  try { saved = JSON.parse(getStored("sc_setup") || "null"); } catch (e) { saved = null; }
+  if (saved && typeof saved === "object") {
+    if (typeof saved.gameMode === "string" && GAME_MODE_INFO[saved.gameMode] && modeIsAvailable(saved.gameMode)) selectedGameMode = saved.gameMode;
+    if (["ffa", "teams"].includes(saved.format)) selectedMode = saved.format;
+    if ([2, 3].includes(Number(saved.teamSize))) selectedTeamSize = Number(saved.teamSize);
+    if (Number.isFinite(Number(saved.players))) selectedPlayerCount = Number(saved.players);
+    if ([18, 24, 30, 36].includes(Number(saved.countries))) selectedCountryCount = Number(saved.countries);
+    if (Number.isFinite(Number(saved.soloBots))) soloBots = Number(saved.soloBots);
+    if (Number.isFinite(Number(saved.customBots))) customBots = Number(saved.customBots);
+    if (["easy", "normal", "hard"].includes(saved.difficulty)) setupDifficulty = saved.difficulty;
+    if (saved.map && MAPS[saved.map]) selectedMap = saved.map;
+  } else {
+    const sm = getStored("sc_map");
+    if (sm && MAPS[sm]) selectedMap = sm;
+    const sd = getStored("botDifficulty");
+    if (["easy", "normal", "hard"].includes(sd)) setupDifficulty = sd;
+  }
+  setupContext = "custom";
+  normalizeSetup();
+  renderSetupScreen();
+})();
 
 function getOrCreatePlayerId() {
   let id = getStored("sc_playerId");
@@ -938,7 +1397,9 @@ function trackHistory(prev, cur) {   // called on every game update: which count
       const row = document.createElement("div"); row.style.cssText = "background:rgba(255,255,255,.05);border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer";
       const top = document.createElement("div"); top.style.cssText = "display:flex;justify-content:space-between;gap:8px;font-weight:600";
       const mins = Math.max(1, Math.round((r.seconds || 0) / 60));
-      const a = document.createElement("span"); a.textContent = (r.result === "win" ? "🏆 Win" : "💀 Loss") + " · " + (r.mode || "Game") + " · " + (r.map || "");
+      const modeBit = r.gameMode && GAME_MODE_INFO[r.gameMode] ? " · " + modeName(r.gameMode) : "";
+      const mapName = r.map && MAPS[r.map] ? MAPS[r.map].name : (r.map || "");
+      const a = document.createElement("span"); a.textContent = (r.result === "win" ? "🏆 Win" : "💀 Loss") + " · " + (r.mode || "Game") + modeBit + (mapName ? " · " + mapName : "") + (r.countries ? " · " + r.countries + " countries" : "");
       const b = document.createElement("span"); b.textContent = (r.captures || 0) + " taken";
       top.append(a, b);
       const sub = document.createElement("div"); sub.style.cssText = "font-size:12px;opacity:.75;margin-top:2px";
@@ -980,7 +1441,10 @@ async function recordGameResult(didWin) {
     // Append-only: push() makes a new entry each game and nothing here deletes old ones.
     await ref.child("history").push({
       result: didWin ? "win" : "loss", timestamp: Date.now(),
-      map: selectedMap, mode: isSoloGame ? "Solo" : (state && state.mode === "teams" ? "Team" : "Online"),
+      map: (state && state.settings && state.settings.map) || selectedMap,
+      mode: isSoloGame ? "Solo" : (state && state.mode === "teams" ? "Team" : "Online"),
+      gameMode: (state && state.gameMode) || selectedGameMode || "rapid",
+      countries: (state && (state.countryCount || (state.settings && state.settings.countries))) || selectedCountryCount,
       players: state && state.players ? Object.keys(state.players).length : 0,
       seconds: s ? Math.round((Date.now() - s.t0) / 1000) : 0,
       captures: s ? s.captures : 0, conquered: s ? s.conquered : 0, claimed: s ? s.claimed : 0, peak: s ? s.peak : 0,
@@ -990,17 +1454,24 @@ async function recordGameResult(didWin) {
   } catch (err) { /* history is best-effort - never block the game */ }
 }
 
-// ---- Custom match screen navigation ----
-document.getElementById("customMatchBtn").onclick = () => {
-  customError.textContent = "";
+// ---- Setup / matchmaking screen navigation ----
+function showSetupFromMenu(ctx) {
   joinCodeInput.value = "";
-  menu.style.display = "none";
-  customSetupScreen.style.display = "flex";
-};
+  customError.textContent = "";
+  isSoloGame = false;
+  setSetupContext(ctx);
+}
+
+document.getElementById("soloBtn").onclick = () => showSetupFromMenu("solo");
+document.getElementById("onlineBtn").onclick = () => showSetupFromMenu("quick");
+document.getElementById("customMatchBtn").onclick = () => showSetupFromMenu("custom");
 
 document.getElementById("backFromCustomSetupBtn").onclick = () => {
   customSetupScreen.style.display = "none";
+  quickWaitScreen.style.display = "none";
+  customError.textContent = "";
   menu.style.display = "flex";
+  if (typeof statusEl !== "undefined") statusEl.textContent = "";
 };
 
 document.getElementById("leaveLobbyBtn").onclick = () => {
@@ -1011,26 +1482,60 @@ document.getElementById("leaveLobbyBtn").onclick = () => {
   menu.style.display = "flex";
 };
 
-document.getElementById("createCustomBtn").onclick = () => {
-  if (!socket) { customError.textContent = "Not connected to the game server yet."; return; }
+function setupError(msg) {
+  customError.textContent = msg || "Something went wrong.";
+  // if the error happened while waiting in Quick Match, bring the setup back
+  if (quickWaitScreen.style.display === "flex") leaveQuickWait(true);
+}
+
+setupStartBtn.onclick = () => {
+  if (SERVER_NOT_CONFIGURED) {
+    setupError("No game server configured yet. Deploy server/server.js, then set SERVER_URL in index.html to that URL.");
+    return;
+  }
+  if (!socket) { setupError("Not connected to the game server yet."); return; }
   customError.textContent = "";
+  normalizeSetup();
+  saveSetup();
   const displayName = currentProfile?.displayName || "Player";
-  socket.emit("createCustomMatch", {
-    displayName,
-    maxPlayers: selectedPlayerCount,
-    mode: selectedMode,
-    teamSize: selectedTeamSize,
-    map: selectedMap
-  });
+  if (setupContext === "solo") {
+    isSoloGame = true;
+    gamePhase = "none";
+    socket.emit("findMatch", {
+      rulesFlow: true, soloMode: true, displayName,
+      gameMode: selectedGameMode, bots: soloBots, countries: selectedCountryCount,
+      map: selectedMap, difficulty: setupDifficulty
+    });
+  } else if (setupContext === "quick") {
+    isSoloGame = false;
+    gamePhase = "none";
+    enterQuickWait();
+    socket.emit("findMatch", {
+      rulesFlow: true, soloMode: false, displayName,
+      gameMode: selectedGameMode, players: selectedPlayerCount, countries: selectedCountryCount,
+      map: selectedMap, difficulty: setupDifficulty
+    });
+  } else {
+    isSoloGame = false;
+    socket.emit("createCustomMatch", {
+      displayName, rulesFlow: true,
+      settings: {
+        gameMode: selectedGameMode, format: selectedMode, teamSize: selectedTeamSize,
+        players: selectedPlayerCount, countries: selectedCountryCount,
+        map: selectedMap, difficulty: setupDifficulty, bots: customBots
+      }
+    });
+  }
 };
 
 document.getElementById("joinCustomBtn").onclick = () => {
   if (!socket) { customError.textContent = "Not connected to the game server yet."; return; }
-  const code = joinCodeInput.value.trim();
+  const code = joinCodeInput.value.trim().toUpperCase();
   if (!code) { customError.textContent = "Enter a match code."; return; }
   customError.textContent = "";
   const displayName = currentProfile?.displayName || "Player";
-  socket.emit("joinCustomMatch", { code, displayName });
+  isSoloGame = false;
+  socket.emit("joinCustomMatch", { code, displayName, rulesFlow: true });
 };
 
 document.getElementById("startCustomBtn").onclick = () => {
@@ -1038,48 +1543,176 @@ document.getElementById("startCustomBtn").onclick = () => {
   socket.emit("startCustomMatch", { code: myLobbyCode });
 };
 
+// Quick Match waiting controls. Bots are only ever added when the player
+// explicitly chooses the "Add Bots & Start" offer.
+queueBotsBtn.onclick = () => {
+  if (!socket) return;
+  queueOfferBox.style.display = "none";
+  waitHint.textContent = "Adding bots and starting…";
+  socket.emit("queueChoice", { choice: "bots" });
+};
+queueKeepBtn.onclick = () => {
+  if (!socket) return;
+  queueOfferBox.style.display = "none";
+  waitHint.textContent = "Keeping your place in the queue…";
+  socket.emit("queueChoice", { choice: "keep" });
+};
+cancelQueueBtn.onclick = () => {
+  if (socket) socket.emit("cancelQueue");
+  leaveQuickWait(true);
+};
+
+// ---- Custom lobby: host edits settings, everyone else sees read-only ----
+function emitLobbySettings(patch) {
+  if (!socket || !myLobbyCode || !isLobbyHost || !currentLobbyData) return;
+  const settings = Object.assign({}, currentLobbyData.settings || {}, patch || {});
+  socket.emit("updateCustomMatch", { code: myLobbyCode, settings });
+}
+
+function lobbySelect(labelText, options, value, onChange) {
+  const wrap = document.createElement("label");
+  wrap.className = "lobbyField";
+  const span = document.createElement("span");
+  span.textContent = labelText;
+  const sel = document.createElement("select");
+  options.forEach(([val, text, disabled]) => {
+    const o = document.createElement("option");
+    o.value = String(val);
+    o.textContent = text;
+    if (disabled) o.disabled = true;
+    if (String(val) === String(value)) o.selected = true;
+    sel.appendChild(o);
+  });
+  sel.onchange = () => onChange(sel.value);
+  wrap.append(span, sel);
+  return wrap;
+}
+
+function renderLobbySettings(data) {
+  const s = data.settings || {};
+  const humans = (data.players || []).length;
+  lobbySettings.replaceChildren();
+  if (!isLobbyHost) {
+    const ro = document.createElement("div");
+    ro.className = "lobbySettingsRead";
+    const fmt = s.format === "teams" ? `Team Up (${s.teamSize} per team)` : "Free For All";
+    ro.textContent = `${modeName(s.gameMode)} · ${fmt} · ${s.countries} countries · ${s.bots} bot${s.bots === 1 ? "" : "s"} to add · ${(MAPS[s.map] && MAPS[s.map].name) || s.map} map · ${difficultyName(s.difficulty)} bots. Only the host can change these.`;
+    lobbySettings.appendChild(ro);
+    return;
+  }
+  const head = document.createElement("div");
+  head.className = "lobbyEditLabel";
+  head.textContent = "Host settings (applies to everyone)";
+  lobbySettings.appendChild(head);
+
+  lobbySettings.appendChild(lobbySelect("Mode",
+    Object.entries(GAME_MODE_INFO).map(([id, info]) => [id, info.name, !modeIsAvailable(id)]),
+    s.gameMode, (v) => emitLobbySettings({ gameMode: v })));
+  lobbySettings.appendChild(lobbySelect("Format",
+    [["ffa", "Free For All"], ["teams", "Team Up"]],
+    s.format, (v) => emitLobbySettings({ format: v })));
+  if (s.format === "teams") {
+    lobbySettings.appendChild(lobbySelect("Team size",
+      [[2, "2 per team"], [3, "3 per team"]],
+      s.teamSize || 2, (v) => emitLobbySettings({ teamSize: Number(v) })));
+  }
+  const totals = validTotalsFor(s.format === "teams" ? "teams" : "ffa", s.teamSize || 2);
+  const minPlayers = Math.max(2, humans);
+  lobbySettings.appendChild(lobbySelect("Player slots",
+    totals.map((n) => [n, String(n), n < minPlayers]),
+    s.players, (v) => emitLobbySettings({ players: Number(v) })));
+  lobbySettings.appendChild(lobbySelect("Countries",
+    [18, 24, 30, 36].map((n) => [n, String(n), n === 18 && (s.players || 4) > 4]),
+    s.countries, (v) => emitLobbySettings({ countries: Number(v) })));
+  const botOpts = [];
+  for (let n = 0; n <= Math.max(0, (s.players || 2) - 1); n++) botOpts.push([n, String(n)]);
+  lobbySettings.appendChild(lobbySelect("Bots to add", botOpts,
+    Math.min(s.bots || 0, Math.max(0, (s.players || 2) - 1)),
+    (v) => emitLobbySettings({ bots: Number(v) })));
+  lobbySettings.appendChild(lobbySelect("Map",
+    Object.entries(MAPS).map(([k, m]) => [k, m.name]),
+    s.map, (v) => emitLobbySettings({ map: v })));
+  lobbySettings.appendChild(lobbySelect("Bot skill",
+    [["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
+    s.difficulty || "normal", (v) => emitLobbySettings({ difficulty: v })));
+}
+
 function renderLobby(data) {
   myLobbyCode = data.code;
   currentLobbyData = data;
   isLobbyHost = data.hostId === socket.id;
-  const isTeams = data.mode === "teams";
-  const teamSize = data.teamSize || 2;
+  const s = data.settings || {};
+  const isTeams = s.format === "teams";
+  const teamSize = s.teamSize || 2;
 
   customSetupScreen.style.display = "none";
+  quickWaitScreen.style.display = "none";
   customLobbyScreen.style.display = "flex";
 
   document.getElementById("customLobbyScreen").querySelector("h1").textContent =
-    isTeams ? `Match Lobby — Team Up (${teamSize}/team)` : "Match Lobby — Free For All";
+    modeName(s.gameMode) + " — " + (isTeams ? `Team Up (${teamSize}/team)` : "Free For All");
 
   lobbyCodeDisplay.textContent = data.code;
-  lobbyPlayerList.innerHTML = "";
-  data.players.forEach((p, i) => {
+  lobbyCodeDisplay.title = "Share this code with friends";
+  lobbyPlayerList.replaceChildren();
+  (data.players || []).forEach((p, i) => {
     const row = document.createElement("div");
     row.className = "lobbyPlayerRow";
     const isYou = p.id === socket.id;
     const isHost = p.id === data.hostId;
-    // preview team assignment: same join-order chunking the server uses
     const teamLabel = isTeams ? `Team ${Math.floor(i / teamSize) + 1}` : "";
-    row.innerHTML = `<span>${p.name}${isYou ? " (you)" : ""}</span><span>${isHost ? "👑 " : ""}${teamLabel}</span>`;
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = p.name + (isYou ? " (you)" : "");   // textContent: player names are never parsed as HTML
+    const meta = document.createElement("span");
+    meta.textContent = (isHost ? "👑 " : "") + teamLabel;
+    row.append(nameSpan, meta);
     lobbyPlayerList.appendChild(row);
   });
 
-  lobbyHint.textContent = `${data.players.length}/${data.maxPlayers} players.` +
-    (data.players.length < data.maxPlayers ? " Waiting for more players to join — no bots will be added." : " Full!");
+  renderLobbySettings(data);
+
+  const slots = s.players || data.maxPlayers || 4;
+  const humans = (data.players || []).length;
+  const bots = Math.max(0, Math.min(s.bots || 0, slots - humans));
+  lobbyHint.textContent = `${humans}/${slots} players. Host will add ${bots} bot${bots === 1 ? "" : "s"} when starting. ` +
+    (isLobbyHost ? "Adjust settings above, then press Start Match." : "Waiting for the host to start…");
 
   const startBtn = document.getElementById("startCustomBtn");
   startBtn.style.display = isLobbyHost ? "block" : "none";
-  if (!isLobbyHost) {
-    lobbyHint.textContent += " Waiting for the host to start...";
-  }
 }
 
 if (socket) {
   socket.on("customMatchCreated", (d) => { isSoloGame = false; renderLobby(d); });
   socket.on("customLobbyUpdate", (d) => { isSoloGame = false; renderLobby(d); });
   socket.on("customMatchError", (data) => {
-    customError.textContent = data.message || "Something went wrong with that match.";
+    const msg = (data && data.message) || "Something went wrong with that match.";
+    if (customLobbyScreen.style.display === "flex") { lobbyHint.textContent = msg; return; }
+    setupError(msg);
   });
+  socket.on("setupError", (data) => setupError(data && data.message));
+  socket.on("queueError", (data) => setupError((data && data.message) || "Couldn't join Quick Match."));
+  socket.on("queueUpdate", (info) => {
+    if (quickWaitScreen.style.display !== "flex" || !info) return;
+    waitSummary.textContent = quickSummaryText(info.settings);
+    waitCount.textContent = `${info.count || 1}/${info.needed || selectedPlayerCount}`;
+    if (queueOfferBox.style.display === "none") {
+      waitHint.textContent = "Waiting for players with identical choices…" + (info.position ? ` You are #${info.position} in queue.` : "");
+    }
+  });
+  socket.on("queueOffer", (info) => {
+    if (quickWaitScreen.style.display !== "flex") return;
+    waitSummary.textContent = quickSummaryText(info && info.settings);
+    waitCount.textContent = `${(info && info.count) || 1}/${(info && info.needed) || selectedPlayerCount}`;
+    queueOfferText.textContent = `Still waiting after ${(info && info.seconds) || 30}s. Keep waiting for real players, or add bots and start now? Bots are only added if you choose.`;
+    queueOfferBox.style.display = "flex";
+  });
+  socket.on("queueWaiting", (info) => {
+    if (quickWaitScreen.style.display !== "flex" || !info) return;
+    queueOfferBox.style.display = "none";
+    waitCount.textContent = `${info.count || 1}/${info.needed || selectedPlayerCount}`;
+    waitHint.textContent = "Still waiting. You'll be asked again if nobody joins.";
+  });
+  socket.on("queueLeft", () => { /* Cancel already took you back to setup */ });
 }
 </script>
 <script>
@@ -1236,8 +1869,6 @@ function buildVoronoi() {
   const delaunay = d3.Delaunay.from(points);
   return delaunay.voronoi([m.x, m.y, m.x + m.w, m.y + m.h]);
 }
-document.getElementById("soloBtn").onclick = () => findMatch(true);
-document.getElementById("onlineBtn").onclick = () => findMatch(false);
 document.getElementById("playAgainBtn").onclick = () => location.reload();
 
 // ---- Opening protection: first 1:30, players can only attack unoccupied states ----
@@ -1261,49 +1892,34 @@ const protectionLeft = () => Math.max(0, gameStartAt + PROTECTION_MS - Date.now(
   }, 250);
 })();
 
-let botDifficulty = getStored("botDifficulty") || "normal";
+let botDifficulty = ["easy", "normal", "hard"].includes(getStored("botDifficulty"))
+  ? getStored("botDifficulty")
+  : (typeof setupDifficulty !== "undefined" ? setupDifficulty : "normal");
 (function () {
   const row = document.getElementById("diffRow");
   function paint() {
-    row.innerHTML = "";
+    row.replaceChildren();
     [["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]].forEach(([k, label]) => {
       const b = document.createElement("button");
+      b.type = "button";
       b.textContent = label; b.className = k === botDifficulty ? "on" : "";
-      b.onclick = () => { botDifficulty = k; setStored("botDifficulty", k); paint(); };
+      b.onclick = () => {
+        botDifficulty = k;
+        setStored("botDifficulty", k);
+        if (typeof window.__setSetupDifficulty === "function") window.__setSetupDifficulty(k);
+        paint();
+      };
       row.appendChild(b);
     });
   }
+  window.__paintMenuDifficulty = paint;
   paint();
 })();
-
-function findMatch(solo) {
-  if (SERVER_NOT_CONFIGURED) {
-    statusEl.textContent =
-      "No game server configured yet. Deploy server/server.js (e.g. to Render), then set SERVER_URL " +
-      "in index.html to that URL - or test it right now by opening this page with " +
-      "?server=https://your-url added to the address bar.";
-    return;
-  }
-  if (!socket) {
-    statusEl.textContent = "Not connected to the game server yet.";
-    return;
-  }
-  statusEl.textContent = solo ? "Starting solo game..." : "Searching for players...";
-  const displayName = currentProfile?.displayName || "Player";
-  isSoloGame = !!solo;
-  socket.emit("findMatch", { earlyBoost: EARLY_BOOST, soloMode: solo, displayName, maxPlayers: 4, map: selectedMap, difficulty: botDifficulty, botDifficulty });
-}
 
 // Surrender button (replaces Leave Game) - wired in the SURRENDER block below
 
 
 if (socket) {
-socket.on("waiting", (info) => {
-  const needed = info?.needed || 4;
-  const current = info?.current || 1;
-  statusEl.textContent = `Waiting for other players (${current}/${needed})... bots will fill in after 10s`;
-});
-
 socket.on("matchFound", (data) => {
   roomId = data.roomId;
   myId = data.playerId;
@@ -1313,15 +1929,40 @@ socket.on("matchFound", (data) => {
   menu.style.display = "none";
   customSetupScreen.style.display = "none";
   customLobbyScreen.style.display = "none";
+  quickWaitScreen.style.display = "none";
   gameDiv.style.display = "flex";
   resizeCanvas();
   draw();
   Object.keys(reloadAt).forEach((k) => delete reloadAt[k]);
   surrendered = false; spectating = false;
-  gameStartAt = Date.now();
+  gameStartAt = 0;
   session = newSession();
   startFxLoop();
   if (isSoloGame) ChatUI.stop(); else ChatUI.start();
+  if (data.rulesFlow) {
+    // Rules screen first: the game clock only starts once everyone is ready
+    // (or the 20s rules timer runs out) - the server announces this with rulesBegin.
+    gamePhase = "rules";
+    showRules(data);
+  } else {
+    // Older server without the rules handshake: start right away.
+    gamePhase = "play";
+    hideRules();
+    gameStartAt = Date.now();
+  }
+});
+
+socket.on("rulesBegin", (payload) => {
+  gamePhase = "play";
+  hideRules();
+  gameStartAt = (payload && payload.startedAt) || Date.now();
+  if (session) session.t0 = Date.now();
+});
+
+socket.on("waiting", (info) => {
+  // Only legacy servers still send "waiting"; new servers use queueUpdate.
+  if (quickWaitScreen.style.display !== "flex" || !info) return;
+  waitCount.textContent = `${info.current || 1}/${info.needed || selectedPlayerCount}`;
 });
 }
 
@@ -1354,6 +1995,8 @@ socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
 });
 
 socket.on("gameOver", ({ winners, names, teamMode }) => {
+  gamePhase = "over";
+  hideRules();
   if (surrendered && !spectating) return;   // already showed the surrender result
   banner.style.display = "block";
   const didWin = !surrendered && Array.isArray(winners) && winners.includes(myId);
@@ -3692,7 +4335,8 @@ function releaseMyStates(st) {
         if (now < readyAt) { SFX.denied(); turnInfo.textContent = `${state.countries[c.from].name} is reloading... ${Math.ceil((readyAt - now) / 1000)}s`; return; }
         reloadAt[c.from] = now + ATTACK_COOLDOWN;
       }
-      socket.emit("attack", { roomId, from: c.from, to: c.to, amount: amt });
+      if (gamePhase !== "play") { SFX.denied(); turnInfo.textContent = "The match starts after the rules screen — press Let's Play."; return; }
+  socket.emit("attack", { roomId, from: c.from, to: c.to, amount: amt });
       selected = null;
       turnInfo.textContent = "Tap your territory, then tap any territory (even your own) to send troops there";
       draw();
