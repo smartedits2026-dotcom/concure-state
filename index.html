@@ -75,32 +75,80 @@
   .diffRow button.on { background:linear-gradient(180deg, var(--crimson-bright), var(--crimson)); border-color:rgba(242,201,107,0.8); }
   #status { color:var(--muted); font-size:13px; min-height:16px; }
 
-  #game { display:none; height:100%; flex-direction:column; align-items:center; justify-content:center; padding:8px; gap:0; }
+  #game { display:none; height:100%; flex-direction:column; align-items:center; justify-content:center; padding:8px; gap:0; position:relative; }
   #game #hud { width:100%; max-width:1000px; border-radius:12px 12px 0 0; flex-shrink:0; }
   #hud {
-    display:flex; justify-content:space-between; align-items:center; gap:10px;
-    padding:10px 14px; font-size:14px; color:var(--parchment);
+    display:flex; align-items:center; gap:6px; padding:6px 10px; min-height:38px;
+    font-size:13px; color:var(--parchment);
+    overflow-x:auto; overflow-y:hidden; scrollbar-width:none; -webkit-overflow-scrolling:touch;
     background:linear-gradient(180deg, var(--panel-hi), var(--panel));
-    border-bottom:1px solid rgba(212,169,74,0.22);
+    border:1px solid rgba(212,169,74,0.22); border-bottom:none;
   }
-  #hud .legend { display:flex; gap:10px; flex-wrap:wrap; }
-  #leaveGameBtn {
-    background:linear-gradient(180deg, #b8453a, #8f3226); width:auto; padding:8px 14px;
-    font-size:11.5px; border-radius:7px; margin-left:10px; flex-shrink:0;
-    border:1px solid rgba(242,201,107,0.3);
+  #hud::-webkit-scrollbar { display:none; }
+  #hud .legend { display:flex; gap:6px; flex-wrap:nowrap; align-items:center; min-width:0; }
+  .legend-item {
+    display:inline-flex; align-items:center; gap:5px; flex:0 0 auto; white-space:nowrap;
+    font-size:12px; color:var(--muted); padding:3px 8px; border-radius:999px;
+    background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.07);
   }
-  .legend-item { display:flex; align-items:center; gap:4px; font-size:12.5px; color:var(--muted); }
-  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; box-shadow:0 0 0 1px rgba(0,0,0,0.4); }
+  .legend-item .pn { max-width:64px; overflow:hidden; text-overflow:ellipsis; color:var(--parchment); }
+  .legend-item b { color:var(--gold-bright); font-weight:700; font-size:12.5px; }
+  .legend-item.me { border-color:rgba(242,201,107,.65); background:rgba(212,169,74,.12); }
+  .legend-item.dead { opacity:.45; }
+  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; flex:0 0 auto; box-shadow:0 0 0 1px rgba(0,0,0,0.4); }
+  #turnInfo {
+    width:100%; max-width:1000px; flex-shrink:0; padding:4px 12px; font-size:11.5px; line-height:1.35;
+    color:var(--muted); text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    background:var(--panel); border-left:1px solid rgba(212,169,74,0.22); border-right:1px solid rgba(212,169,74,0.22);
+  }
   canvas { flex:1 1 0; min-height:0; display:block; width:100%; touch-action:none; }
-  #board { max-width:1000px; max-height:620px; border:1px solid rgba(212,169,74,0.35); border-top:none; border-radius:0 0 12px 12px; box-shadow:0 18px 50px rgba(0,0,0,0.55); }
+  #board { max-width:1000px; max-height:620px; border:1px solid rgba(212,169,74,0.35); border-top:none; border-bottom:none; box-shadow:0 18px 50px rgba(0,0,0,0.55); }
   #menuBg { max-width:none; max-height:none; border:none; border-radius:0; box-shadow:none; }
-  @media (max-width:640px) { #game { padding:0; } #game #hud { border-radius:0; } #board { border-radius:0; border-left:none; border-right:none; max-height:none; } }
+  #bottomBar {
+    display:flex; width:100%; max-width:1000px; flex-shrink:0; align-items:stretch; gap:4px;
+    padding:4px 6px calc(4px + env(safe-area-inset-bottom));
+    background:linear-gradient(180deg, var(--panel-hi), var(--panel));
+    border:1px solid rgba(212,169,74,0.28); border-radius:0 0 12px 12px; box-shadow:0 10px 30px rgba(0,0,0,.45);
+  }
+  .barBtn {
+    position:relative;
+    flex:1 1 0; width:auto; min-width:0; height:40px; padding:0 6px; margin:0;
+    display:flex; align-items:center; justify-content:center; gap:4px;
+    font-family:'Inter',sans-serif; font-size:12.5px; font-weight:600; letter-spacing:0; text-transform:none;
+    color:var(--parchment); background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.08);
+    border-radius:9px; box-shadow:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .barBtn:hover { transform:none; filter:brightness(1.15); box-shadow:none; }
+  .barBtn:active { transform:scale(.98); background:rgba(255,255,255,.1); }
+  .barBtn.on { border-color:rgba(242,201,107,.75); background:rgba(212,169,74,.16); color:#fff6dc; }
+  .barBtn:disabled { opacity:.4; }
+  #leaveGameBtn { color:#ffb4a8; }
+  #leaveGameBtn:disabled { opacity:.4; }
+  #stateInfo {
+    position:fixed; left:50%; bottom:calc(64px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:26;
+    display:none; align-items:center; gap:8px; max-width:min(92vw, 380px); padding:6px 12px; border-radius:999px;
+    background:rgba(10,14,22,.93); border:1px solid rgba(212,169,74,.5); box-shadow:0 8px 24px rgba(0,0,0,.5);
+    font-family:'Inter',sans-serif; font-size:12px; color:var(--parchment); pointer-events:none; white-space:nowrap;
+  }
+  #stateInfo .si-name { font-family:'Cinzel',serif; font-weight:600; font-size:12.5px; color:var(--gold-bright); letter-spacing:.3px; overflow:hidden; text-overflow:ellipsis; max-width:42vw; }
+  #stateInfo .si-meta { display:inline-flex; align-items:center; gap:5px; color:var(--muted); }
+  #stateInfo .si-meta b { color:#fff; }
+  #stateInfo .si-dot { width:9px; height:9px; border-radius:50%; display:inline-block; flex:0 0 auto; }
+  #rotateHint {
+    position:fixed; top:calc(70px + env(safe-area-inset-top)); right:8px; z-index:24; display:none;
+    padding:4px 9px; border-radius:999px; font-family:'Inter',sans-serif; font-size:10.5px; font-weight:600;
+    color:#151a24; background:linear-gradient(180deg,var(--gold-bright),var(--gold));
+    border:1px solid rgba(255,255,255,.4); box-shadow:0 4px 12px rgba(0,0,0,.4); pointer-events:none; white-space:nowrap;
+  }
+  body.show-rotate #rotateHint { display:block; }
+  body.in-game #muteBtn { display:none; }
+  @media (hover:none) { button:hover { transform:none; filter:none; } }
   #banner {
     position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
     background:linear-gradient(180deg, var(--panel-hi), var(--panel));
     padding:26px 34px; border-radius:14px; border:1px solid rgba(212,169,74,0.5);
     box-shadow:0 24px 70px rgba(0,0,0,0.65);
-    text-align:center; display:none; z-index:10;
+    text-align:center; display:none; z-index:80;
   }
   #banner h2 {
     margin-bottom:14px; font-size:22px;
@@ -382,9 +430,13 @@
     .modeCard { min-height:66px; }
     .joinRow #joinCustomBtn { padding:12px 14px; font-size:12px; }
     .setupActions > button.ghostBtn { min-height:38px; padding:8px 12px; font-size:11px; }
-    #hud { flex-wrap:wrap; padding:8px 10px; gap:6px 8px; font-size:12.5px; }
-    #turnInfo { flex:1 1 100%; text-align:center; line-height:1.35; }
-    #leaveGameBtn { margin-left:auto; }
+    #game { padding:0; }
+    #game #hud { border-radius:0; border-left:none; border-right:none; border-top:none; padding-top:max(6px, env(safe-area-inset-top)); padding-bottom:6px; min-height:40px; }
+    .legend-item .pn { max-width:56px; }
+    #turnInfo { border-left:none; border-right:none; padding:3px 8px; font-size:11px; }
+    #board { border-radius:0; border-left:none; border-right:none; max-height:none; box-shadow:none; }
+    #bottomBar { border-radius:0; border-left:none; border-right:none; border-bottom:none; padding:5px 6px calc(5px + env(safe-area-inset-bottom)); }
+    .barBtn { height:44px; font-size:12.5px; }
     #banner { width:min(92vw, 360px); padding:22px 20px; }
     #banner button { width:100%; }
   }
@@ -507,12 +559,18 @@
 
 <div id="game">
   <div id="hud">
-    <div id="turnInfo">Tap your territory, then tap any territory (even your own) to send troops there</div>
     <div class="legend" id="legend"></div>
-    <button id="leaveGameBtn">🏳️ Surrender</button>
   </div>
+  <div id="turnInfo">Tap your state, then a target to send troops</div>
   <canvas id="board"></canvas>
+  <div id="bottomBar">
+    <button id="barChat" class="barBtn" type="button">💬 Chat<span id="chatBadge"></span></button>
+    <button id="barTrade" class="barBtn" type="button">🤝 Trade</button>
+    <button id="leaveGameBtn" class="barBtn" type="button">🏳️ Surrender</button>
+  </div>
+  <div id="stateInfo" aria-live="polite"></div>
 </div>
+<div id="rotateHint">↻ Rotate phone for a wider map</div>
 
 <div id="banner">
   <h2 id="bannerText"></h2>
@@ -1041,6 +1099,76 @@ let roomId = null;
 let state = null;
 let selected = null;
 
+// ---- Phone / "lite" rendering mode: flat readable tiles, lighter FX ----
+function isLiteMode() {
+  return window.innerWidth <= 720 || !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+}
+// Clearly different player colours (teams share one colour, players differ)
+const DISPLAY_PALETTE = ["#e5484d", "#3b82f6", "#2ecc71", "#f5c542", "#a855f7", "#14b8a6"];
+function applyDisplayColors(st) {
+  if (!st || !st.players) return;
+  const ids = Object.keys(st.players).sort();
+  ids.forEach((id, i) => {
+    const p = st.players[id]; if (!p) return;
+    const col = (st.mode === "teams" && p.team != null) ? DISPLAY_PALETTE[p.team % DISPLAY_PALETTE.length] : DISPLAY_PALETTE[i % DISPLAY_PALETTE.length];
+    if (p.color !== col) p.color = col;
+  });
+}
+
+// Compact one-line top bar: colour dot + player name + state count
+let legendSig = "";
+function paintLegend() {
+  if (!state || !state.players || !legend) return;
+  const isTeamMode = state.mode === "teams";
+  const counts = {};
+  Object.keys(state.owners || {}).forEach((id) => { const o = state.owners[id]; if (o) counts[o] = (counts[o] || 0) + 1; });
+  const ids = Object.keys(state.players).sort();
+  const sig = ids.map((id) => { const p = state.players[id] || {}; return [id, p.name, p.color, p.team, p.alive !== false, counts[id] || 0].join("~"); }).join("|") + "|" + isTeamMode + "|" + myId;
+  if (sig === legendSig) return;
+  legendSig = sig;
+  legend.innerHTML = "";
+  ids.forEach((id) => {
+    const p = state.players[id];
+    const alive = p.alive !== false;
+    const item = document.createElement("div");
+    item.className = "legend-item" + (id === String(myId) ? " me" : "") + (alive ? "" : " dead");
+    const dot = document.createElement("span"); dot.className = "dot"; dot.style.background = p.color;
+    const bcol = playerBorder(id);
+    if (bcol) dot.style.boxShadow = `0 0 0 2px ${bcol}`;
+    const nm = document.createElement("span"); nm.className = "pn";
+    nm.textContent = (p.name || "Player") + (isTeamMode && p.team != null ? " T" + (+p.team + 1) : "") + (id === String(myId) ? " ★" : "");
+    const cnt = document.createElement("b"); cnt.textContent = String(counts[id] || 0) + (alive ? "" : "☠");
+    item.append(dot, nm, cnt);
+    legend.appendChild(item);
+  });
+}
+
+// Tapped-state info chip: name, owner and troop count
+let infoId = null, infoSig = "";
+function syncStateInfo(force) {
+  const el = document.getElementById("stateInfo");
+  if (!el) return;
+  const valid = infoId !== null && state && state.countries && state.countries[infoId] && gameDiv.style.display === "flex";
+  if (!valid) { if (el.style.display !== "none") el.style.display = "none"; infoSig = ""; return; }
+  // sit just above the bottom bar on every screen size (desktop bar is inset from the viewport edge)
+  const bb = document.getElementById("bottomBar").getBoundingClientRect();
+  el.style.bottom = Math.max(66, Math.round(window.innerHeight - bb.top + 8)) + "px";
+  const id = infoId, ownerId = state.owners[id], owner = ownerId ? state.players[ownerId] : null;
+  const sig = [id, state.countries[id].name, ownerId || "-", owner ? owner.name : "", owner ? owner.color : "", state.troops[id] || 0].join("|");
+  if (!force && sig === infoSig) return;
+  infoSig = sig;
+  el.innerHTML = "";
+  const nm = document.createElement("span"); nm.className = "si-name"; nm.textContent = state.countries[id].name;
+  const meta = document.createElement("span"); meta.className = "si-meta";
+  const dot = document.createElement("i"); dot.className = "si-dot"; dot.style.background = owner ? owner.color : "#8792a6";
+  const who = document.createElement("span");
+  who.textContent = owner ? (owner.name || "Player") + (ownerId === myId ? " (you)" : "") : "Neutral";
+  const tr = document.createElement("span"); tr.textContent = " · " + (state.troops[id] || 0) + " troops";
+  meta.append(dot, who, tr);
+  el.append(nm, meta);
+  el.style.display = "flex";
+}
+
 // ---- Self-contained world backdrop (no external image / no network needed) ----
 // Rough continent silhouettes as percentage points (0-100), same coordinate
 // system as the country markers, smoothed into soft blobs at draw time.
@@ -1253,7 +1381,10 @@ function fxCap(arr, max) { if (arr.length > max) arr.splice(0, arr.length - max)
 
 function spawnMoveAnimation(from, to, amount, owner, duration) {
   if (!state || !state.countries) return;
-  const dotCount = Math.max(2, Math.min(8, Math.round(amount / 4)));
+  const lite = isLiteMode();
+  // phones: at most 2 missiles per attack (lighter + faster)
+  const dotCount = lite ? Math.min(2, Math.max(1, Math.round(amount / 8)))
+                        : Math.max(2, Math.min(8, Math.round(amount / 4)));
   const color = (owner && state.players[owner]) ? state.players[owner].color : "#fff";
   // whether it's really a reinforcement isn't known until the troops land
   // (target owner can change mid-flight), so it's decided once at arrival
@@ -1266,7 +1397,7 @@ function spawnMoveAnimation(from, to, amount, owner, duration) {
   });
   SFX.launch();
   if (SFX.whistle) SFX.whistle();
-  setTimeout(() => { SFX.impact(); shakeUntil = performance.now() + 280; }, duration || 1500);
+  setTimeout(() => { SFX.impact(); if (!isLiteMode()) shakeUntil = performance.now() + 280; }, duration || 1500);
   if (!animLoopRunning) {
     animLoopRunning = true;
     fxLastT = 0;
@@ -1373,12 +1504,23 @@ function drawMissileFallback(g, color) {
   g.fillStyle = color;
   g.beginPath(); g.moveTo(92, 12); g.lineTo(114, 22); g.lineTo(92, 32); g.closePath(); g.fill(); g.stroke();
 }
-function drawMissileSprite(g, x, y, ang, color, len, kind, now, idx) {
+function drawMissileSprite(g, x, y, ang, color, len, kind, now, idx, lite) {
   const asset = getMissileAsset(color, kind);
   const s = len / 120;
   const flick = 0.86 + 0.22 * Math.sin(now / 28 + idx * 2.1) + Math.random() * 0.14;
   g.save();
   g.translate(x, y); g.rotate(ang); g.scale(s, s);
+  if (lite) {
+    // cheap exhaust flame (no radial glow / shadow blur) for low-end phones
+    const fl = (34 + 16 * Math.random()) * flick;
+    const fg = g.createLinearGradient(10, 22, 10 - fl, 22);
+    fg.addColorStop(0, "rgba(255,255,238,1)"); fg.addColorStop(0.3, "rgba(255,205,90,0.9)"); fg.addColorStop(1, "rgba(255,90,20,0)");
+    g.fillStyle = fg;
+    g.beginPath(); g.moveTo(10, 14); g.quadraticCurveTo(-fl * 0.4, 17, 8 - fl, 22); g.quadraticCurveTo(-fl * 0.4, 27, 10, 30); g.closePath(); g.fill();
+    if (asset.ready) g.drawImage(asset.img, 0, 0, 120, 44); else drawMissileFallback(g, color);
+    g.restore();
+    return;
+  }
   // engine glow + exhaust flame (additive)
   g.save();
   g.globalCompositeOperation = "lighter";
@@ -1445,6 +1587,24 @@ function drawFxParticles() {
 }
 function drawExplosions(now) {
   if (!explosions.length) return;
+  if (isLiteMode()) {
+    // small, clear impact burst for phones (no heavy gradients / shock layers)
+    for (const e of explosions) {
+      const k = Math.max(0, Math.min(1, (now - e.start) / e.dur));
+      const sc = e.sc, fade = 1 - k;
+      ctx.save();
+      const R = (7 + k * 20) * sc;
+      const rg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, R);
+      rg.addColorStop(0, `rgba(255,250,225,${0.95 * fade})`);
+      rg.addColorStop(0.45, `rgba(255,180,60,${0.85 * fade})`);
+      rg.addColorStop(1, "rgba(255,90,20,0)");
+      ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(e.x, e.y, R, 0, 6.283); ctx.fill();
+      ctx.strokeStyle = "#fff3d0"; ctx.globalAlpha = 0.85 * fade; ctx.lineWidth = Math.max(1, 2.6 * fade);
+      ctx.beginPath(); ctx.arc(e.x, e.y, (8 + k * 34) * sc, 0, 6.283); ctx.stroke();
+      ctx.restore();
+    }
+    return;
+  }
   for (const e of explosions) {
     const k = Math.max(0, Math.min(1, (now - e.start) / e.dur));
     const sc = e.sc;
@@ -1495,6 +1655,11 @@ function drawExplosions(now) {
   }
 }
 function spawnImpactFx(a, to, sc, now) {
+  if (isLiteMode()) {
+    // phones: small quick burst only, no particles / smoke puffs
+    explosions.push({ x: to.x, y: to.y, start: now, dur: 520, color: a.color, sc: sc * 0.62, seed: Math.random() });
+    return;
+  }
   explosions.push({ x: to.x, y: to.y, start: now, dur: 1100, color: a.color, sc, seed: Math.random() });
   const n = Math.round(20 + a.dotCount * 4);
   for (let i = 0; i < n; i++) {
@@ -1533,7 +1698,8 @@ function drawMoveAnimations(now) {
     fxParticles = fxParticles.filter((p) => p.life > 0);
   }
   explosions = explosions.filter((e) => now - e.start < e.dur);
-  const sc = Math.max(0.95, Math.min(1.5, Math.min(canvas.width, canvas.height) / 560));
+  const lite = isLiteMode();
+  const sc = lite ? 0.85 : Math.max(0.95, Math.min(1.5, Math.min(canvas.width, canvas.height) / 560));
 
   drawTrailPuffs();
   drawFxParticles();
@@ -1550,10 +1716,11 @@ function drawMoveAnimations(now) {
     const px = -Math.sin(baseAng), py = Math.cos(baseAng);   // perpendicular to flight line
     const dist = Math.hypot(to.x - from.x, to.y - from.y);
 
-    // launch plume + pad flash (once per salvo)
+    // launch plume + pad flash (once per salvo) - desktop only
     if (!a.launched) {
       a.launched = true;
-      for (let k = 0; k < 9; k++) {
+      if (!lite) {
+        for (let k = 0; k < 9; k++) {
         const ang = Math.random() * 6.283, sp = (12 + Math.random() * 42) * sc;
         trailPuffs.push({ x: from.x + Math.cos(ang) * 8 * sc, y: from.y + Math.sin(ang) * 8 * sc,
           vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 10 * sc, r: (4 + Math.random() * 5) * sc,
@@ -1565,7 +1732,8 @@ function drawMoveAnimations(now) {
           life: 0.25 + Math.random() * 0.3, maxLife: 0.55, size: (1.4 + Math.random() * 2) * sc,
           color: Math.random() > 0.4 ? "#ffd36a" : a.color, kind: "ember" });
       }
-      fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
+        fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
+      }
     }
 
     for (let i = 0; i < count; i++) {
@@ -1586,48 +1754,50 @@ function drawMoveAnimations(now) {
       const by = om * om * from.y + 2 * om * tau * ctrlY + tau * tau * to.y;
       const dx = 2 * om * (ctrlX - from.x) + 2 * tau * (to.x - ctrlX);
       const dy = 2 * om * (ctrlY - from.y) + 2 * tau * (to.y - ctrlY);
-      const hArc = (26 + Math.abs(fan) * 7 + (i % 2) * 8) * sc;
+      const hArc = (lite ? (10 + Math.abs(fan) * 3 + (i % 2) * 4) : (26 + Math.abs(fan) * 7 + (i % 2) * 8)) * sc;
       const lift = Math.sin(Math.PI * tau) * hArc;
       const dlift = Math.cos(Math.PI * tau) * Math.PI * hArc;
       const ang = Math.atan2(dy - dlift, dx || 0.001);       // nose pitches up at launch, dives at the target
-      const kind = (i === 0 && count >= 4) ? "heavy" : (i % 2 === 1 ? "cruise" : "rocket");
-      const baseLen = (kind === "heavy" ? 58 : kind === "cruise" ? 50 : 44) * sc;
-      const len = baseLen * (1 + 0.3 * Math.sin(Math.PI * tau));   // grows as it climbs (closer to the viewer)
+      const kind = lite ? "rocket" : ((i === 0 && count >= 4) ? "heavy" : (i % 2 === 1 ? "cruise" : "rocket"));
+      const baseLen = (lite ? 28 : (kind === "heavy" ? 58 : kind === "cruise" ? 50 : 44)) * sc;
+      const len = baseLen * (1 + (lite ? 0.12 : 0.3) * Math.sin(Math.PI * tau));   // grows as it climbs (closer to the viewer)
       const sx = bx, sy = by - lift;
 
-      // ground shadow directly below the missile
-      ctx.save();
-      ctx.translate(bx, by + 5 * sc); ctx.rotate(ang);
-      ctx.fillStyle = `rgba(0,0,0,${0.34 * (1 - 0.62 * Math.sin(Math.PI * tau))})`;
-      ctx.beginPath(); ctx.ellipse(0, 0, len * 0.46, 5.5 * sc, 0, 0, 6.283); ctx.fill();
-      ctx.restore();
+      if (!lite) {
+        // ground shadow directly below the missile
+        ctx.save();
+        ctx.translate(bx, by + 5 * sc); ctx.rotate(ang);
+        ctx.fillStyle = `rgba(0,0,0,${0.34 * (1 - 0.62 * Math.sin(Math.PI * tau))})`;
+        ctx.beginPath(); ctx.ellipse(0, 0, len * 0.46, 5.5 * sc, 0, 0, 6.283); ctx.fill();
+        ctx.restore();
 
-      // exhaust smoke + embers emitted from the tail
-      a.emitAcc[i] += dt;
-      const tailX = sx - Math.cos(ang) * len * 0.44, tailY = sy - Math.sin(ang) * len * 0.44;
-      while (a.emitAcc[i] > 0.03) {
-        a.emitAcc[i] -= 0.03;
-        a.trailN[i]++;
-        const jx = (Math.random() - 0.5) * 6 * sc, jy = (Math.random() - 0.5) * 6 * sc;
-        trailPuffs.push({ x: tailX + jx, y: tailY + jy,
-          vx: -Math.cos(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc, vy: -Math.sin(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc - 6 * sc,
-          r: (2.6 + Math.random() * 2.6) * sc, grow: (20 + Math.random() * 16) * sc,
-          life: 0.5 + Math.random() * 0.35, maxLife: 0.85, tone: 214 + Math.random() * 28, alpha: 0.44 });
-        if (a.trailN[i] % 3 === 0) {
-          const ea = ang + Math.PI + (Math.random() - 0.5) * 0.9;
-          fxParticles.push({ x: tailX, y: tailY, vx: Math.cos(ea) * (40 + Math.random() * 70) * sc, vy: Math.sin(ea) * (40 + Math.random() * 70) * sc,
-            grav: 24 * sc, drag: 0.94, life: 0.2 + Math.random() * 0.28, maxLife: 0.48, size: (1.3 + Math.random() * 1.8) * sc,
-            color: a.trailN[i] % 2 ? "#ffb347" : "#fff0b8", kind: "ember" });
+        // exhaust smoke + embers emitted from the tail
+        a.emitAcc[i] += dt;
+        const tailX = sx - Math.cos(ang) * len * 0.44, tailY = sy - Math.sin(ang) * len * 0.44;
+        while (a.emitAcc[i] > 0.03) {
+          a.emitAcc[i] -= 0.03;
+          a.trailN[i]++;
+          const jx = (Math.random() - 0.5) * 6 * sc, jy = (Math.random() - 0.5) * 6 * sc;
+          trailPuffs.push({ x: tailX + jx, y: tailY + jy,
+            vx: -Math.cos(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc, vy: -Math.sin(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc - 6 * sc,
+            r: (2.6 + Math.random() * 2.6) * sc, grow: (20 + Math.random() * 16) * sc,
+            life: 0.5 + Math.random() * 0.35, maxLife: 0.85, tone: 214 + Math.random() * 28, alpha: 0.44 });
+          if (a.trailN[i] % 3 === 0) {
+            const ea = ang + Math.PI + (Math.random() - 0.5) * 0.9;
+            fxParticles.push({ x: tailX, y: tailY, vx: Math.cos(ea) * (40 + Math.random() * 70) * sc, vy: Math.sin(ea) * (40 + Math.random() * 70) * sc,
+              grav: 24 * sc, drag: 0.94, life: 0.2 + Math.random() * 0.28, maxLife: 0.48, size: (1.3 + Math.random() * 1.8) * sc,
+              color: a.trailN[i] % 2 ? "#ffb347" : "#fff0b8", kind: "ember" });
+          }
+          if (a.trailN[i] % 7 === 0) {
+            fxParticles.push({ x: tailX + jx, y: tailY + jy, vx: (Math.random() - 0.5) * 26 * sc, vy: (Math.random() - 0.5) * 26 * sc,
+              grav: 16 * sc, drag: 0.93, life: 0.3 + Math.random() * 0.22, maxLife: 0.52, size: (1.6 + Math.random() * 1.6) * sc,
+              color: a.color, kind: "ember" });
+          }
         }
-        if (a.trailN[i] % 7 === 0) {
-          fxParticles.push({ x: tailX + jx, y: tailY + jy, vx: (Math.random() - 0.5) * 26 * sc, vy: (Math.random() - 0.5) * 26 * sc,
-            grav: 16 * sc, drag: 0.93, life: 0.3 + Math.random() * 0.22, maxLife: 0.52, size: (1.6 + Math.random() * 1.6) * sc,
-            color: a.color, kind: "ember" });
-        }
+        fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
       }
-      fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
 
-      drawMissileSprite(ctx, sx, sy, ang, a.color, len, kind, now, i);
+      drawMissileSprite(ctx, sx, sy, ang, a.color, len, kind, now, i, lite);
     }
 
     if (t >= 1 && !a.impacted) {
@@ -1705,6 +1875,12 @@ function hash01(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return 
 
 function drawOcean() {
   const w = canvas.width, h = canvas.height, T = MAPS[selectedMap];
+  if (isLiteMode()) {
+    // flat, calm ocean for phones: no particles, sonar rings, currents or grid
+    ctx.fillStyle = T.bg1 || "#0d1420";
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
   const now = performance.now() / 1000;
   const g = ctx.createRadialGradient(w/2, h*0.45, Math.min(w,h)*0.05, w/2, h/2, Math.max(w,h)*0.82);
   g.addColorStop(0, T.bg0);
@@ -1822,7 +1998,7 @@ let geomCache = { key: "", cells: null };
 function getGeom() {
   const total = state.countries.length;
   const T = MAPS[selectedMap];
-  const key = [canvas.width, canvas.height, selectedMap, total, state.countries[0].x, state.countries[0].y, state.countries[total - 1].x, state.countries[total - 1].y].join("x");
+  const key = [canvas.width, canvas.height, selectedMap, total, state.countries[0].x, state.countries[0].y, state.countries[total - 1].x, state.countries[total - 1].y, isLiteMode() ? "L" : "H"].join("x");
   if (geomCache.key === key && geomCache.cells) return geomCache.cells;
   let voronoi = null;
   try { voronoi = buildVoronoi(); } catch (e) { voronoi = null; }
@@ -1846,7 +2022,10 @@ function getGeom() {
     verts.forEach(([px, py]) => { const d = Math.hypot(px - x, py - y); rad = Math.max(rad, d); avg += d; });
     avg /= verts.length;
     // pull each tile in toward its centre to open up a chasm between plates
-    const gapPx = (T.gap || 5) * (0.62 + 0.42 * Math.min(1, canvas.width / 1000));
+    // phones: flat tiles with a small, even gap
+    const liteGeom = isLiteMode();
+    const gapPx = liteGeom ? Math.max(1.2, Math.min(2.4, canvas.width * 0.0048))
+      : (T.gap || 5) * (0.62 + 0.42 * Math.min(1, canvas.width / 1000));
     const s = Math.max(0.55, Math.min(0.97, 1 - gapPx / Math.max(avg, 1)));
     const top = verts.map(([px, py]) => [x + (px - x) * s, y + (py - y) * s]);
     let area = 0;
@@ -1867,7 +2046,7 @@ let terrainCanvas = null, terrainKey = "";
 function terrainSignature() {
   const players = state.players ? Object.keys(state.players).sort().map((k) => k + ":" + state.players[k].color).join(",") : "";
   const owners = Object.keys(state.owners).map((k) => state.owners[k] || "-").join(",");
-  return [canvas.width, canvas.height, selectedMap, state.mode, state.teamSize || "", players, owners].join("|");
+  return [canvas.width, canvas.height, selectedMap, state.mode, state.teamSize || "", players, owners, isLiteMode() ? "flat" : "3d", myId || ""].join("|");
 }
 // The cached layer is rendered at 2x so zoomed views stay crisp.
 function terrainScaleNow() { return canvas.width < 640 ? 2.25 : 1.9; }
@@ -2075,8 +2254,50 @@ function drawCellTop(g, c, st, T) {
   }
 }
 
+// Phones: flat, readable tiles - owner colour (grey when neutral), thin clear
+// borders, small gaps and a thick white outline on the player's own states.
+const FLAT_NEUTRAL = "#525c6e";
+function renderFlatTerrain(g, cells, st, T, S) {
+  S = S || 1;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, g.canvas.width, g.canvas.height);
+  g.setTransform(S, 0, 0, S, 0, 0);
+  g.lineJoin = "round"; g.lineCap = "round";
+  const scale = Math.max(0.85, Math.min(1.6, canvas.width / 420));
+  for (const c of cells) {
+    if (!c) continue;
+    const ownerId = st.owners[c.id];
+    const owner = ownerId && st.players ? st.players[ownerId] : null;
+    tracePath(g, c.top);
+    g.fillStyle = owner ? owner.color : FLAT_NEUTRAL;
+    g.fill();
+    // teams: coloured inner rim shows which teammate holds the state
+    if (st.mode === "teams" && ownerId) {
+      const bc = playerBorder(ownerId);
+      if (bc) {
+        g.save(); tracePath(g, c.top); g.clip();
+        tracePath(g, c.top); g.lineWidth = 5.5 * scale; g.strokeStyle = bc; g.stroke();
+        g.restore();
+      }
+    }
+    // thin, clear border around every tile
+    tracePath(g, c.top);
+    g.lineWidth = 1.25 * scale; g.strokeStyle = "rgba(5,8,14,0.92)"; g.stroke();
+  }
+  // thick white outline on my states (drawn last so it stays crisp over neighbours)
+  for (const c of cells) {
+    if (!c || st.owners[c.id] !== myId) continue;
+    tracePath(g, c.top);
+    g.lineJoin = "round";
+    g.lineWidth = 4.6 * scale; g.strokeStyle = "rgba(6,9,15,0.9)"; g.stroke();
+    tracePath(g, c.top);
+    g.lineWidth = 3.1 * scale; g.strokeStyle = "#ffffff"; g.stroke();
+  }
+}
+
 function renderTerrain(g, cells, st, T, S) {
   S = S || 1;
+  if (isLiteMode()) { renderFlatTerrain(g, cells, st, T, S); return; }
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.clearRect(0, 0, g.canvas.width, g.canvas.height);
   g.setTransform(S, 0, 0, S, 0, 0);
@@ -2127,37 +2348,186 @@ function renderTerrain(g, cells, st, T, S) {
   for (const c of list) drawCellTop(g, c, st, T);
 }
 
-// Live pass drawn over the cached terrain: sheen, selection, alerts, captures, labels
+function drawStarShape(g, cx, cy, r, color) {
+  g.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
+    const px = cx + Math.cos(a) * rr, py = cy + Math.sin(a) * rr;
+    if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.fillStyle = color; g.fill();
+  g.lineWidth = Math.max(0.7, r * 0.3); g.lineJoin = "round"; g.strokeStyle = "rgba(25,16,0,0.75)"; g.stroke();
+}
+
+// Labels: big readable troop badges, mine marked with a star; state names only
+// when zoomed in (or selected) and never overlapping another name or badge.
+function drawLabels(cells, total, lite) {
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const u = 1 / V.k;                              // one screen pixel, in map units
+  const key = canvas.width + "x" + canvas.height + "x" + total + selectedMap + state.countries[0].x + "," + state.countries[total - 1].y;
+  if (!drawFrame.nn || drawFrame.nnKey !== key) {   // distance from each country to its closest neighbour
+    drawFrame.nnKey = key; drawFrame.nn = [];
+    for (let i = 0; i < total; i++) {
+      const p = territoryPos(i); let m = 1e9;
+      for (let j = 0; j < total; j++) if (j !== i) { const q = territoryPos(j); m = Math.min(m, Math.hypot(p.x - q.x, p.y - q.y)); }
+      drawFrame.nn[i] = m;
+    }
+  }
+
+  // pass 1: troop badges
+  const badgeRects = [];
+  const badges = new Array(total);
+  for (let id = 0; id < total; id++) {
+    const { x, y } = territoryPos(id);
+    const ownerId = state.owners[id];
+    const owner = ownerId ? state.players[ownerId] : null;
+    const isMine = ownerId === myId;
+    const ring = owner ? (playerBorder(ownerId) || shade(owner.color, (lite ? 0.62 : 0.5)))
+                       : (lite ? "rgba(178,192,214,0.8)" : "rgba(180,195,220,0.6)");
+    const nn = drawFrame.nn[id];
+    const txt = String(state.troops[id]);
+    let b, fsPx, hh, w, py, starR = 0, starW = 0, pad;
+    if (lite) {
+      // phones: larger numbers, scaled by how much room each state has on screen
+      b = Math.max(0.64, Math.min(1.12, nn * V.k / 46));
+      fsPx = 17 * b;
+      const fs = fsPx * u;
+      ctx.font = `800 ${fs}px Inter, Arial, sans-serif`;
+      const tw = ctx.measureText(txt).width;
+      starR = fsPx * 0.34 * u; starW = isMine ? starR * 2.7 : 0;
+      pad = fsPx * 0.5 * u;
+      w = Math.max(fsPx * 1.85 * u, tw + starW + pad * 2);
+      hh = fsPx * 1.52 * u; py = y + 2 * u;
+    } else {
+      b = Math.max(0.55, Math.min(1, nn * V.k / 38));
+      const fs = 13.5 * b * u;
+      ctx.font = `800 ${fs}px Inter, Arial, sans-serif`;
+      const tw = ctx.measureText(txt).width;
+      pad = 8 * b * u;
+      w = Math.max(28 * b * u, tw + pad * 2); hh = 21 * b * u; py = y + 3 * b * u;
+    }
+    if (!lite) {
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.55)"; ctx.shadowBlur = 5; ctx.shadowOffsetY = 1.5;
+      pill(x, py, w, hh); ctx.fillStyle = "rgba(7,12,22,0.82)"; ctx.fill();
+      ctx.restore();
+    } else {
+      pill(x, py, w, hh); ctx.fillStyle = "rgba(6,10,18,0.88)"; ctx.fill();
+    }
+    pill(x, py, w, hh);
+    ctx.lineWidth = (lite ? 1.6 : 1.5 * b) * u;
+    ctx.strokeStyle = ring;
+    ctx.stroke();
+    ctx.font = `800 ${(lite ? 17 * b : 13.5 * b) * u}px Inter, Arial, sans-serif`;
+    ctx.fillStyle = "#fff";
+    if (isMine && lite) {
+      drawStarShape(ctx, x - w / 2 + pad + starR, py + 0.6 * u, starR, "#ffd76a");
+      ctx.fillText(txt, x + starW / 2, py + 0.6 * u);
+    } else {
+      ctx.fillStyle = "#fff";
+      ctx.fillText(txt, x, py + 0.5 * b * u);
+    }
+    const bx = x - w / 2, by = py - hh / 2;
+    badges[id] = { id, x, y: py, w, h: hh, x0: bx, y0: by, x1: bx + w, y1: by + hh };
+    badgeRects.push(badges[id]);
+  }
+
+  // pass 2: state names - zoomed in or selected only, with collision avoidance
+  const zoomedEnough = V.k >= (lite ? 1.7 : 1.35);
+  const cands = [];
+  for (let id = 0; id < total; id++) {
+    if (id !== selected && !zoomedEnough) continue;
+    const name = state.countries[id].name;
+    const nn = drawFrame.nn[id];
+    const fs = (lite ? 12.5 : 11.5) * u;
+    ctx.font = `700 ${fs}px Inter, Arial, sans-serif`;
+    const tw = ctx.measureText(name).width;
+    if (id !== selected && tw > nn * 0.94) continue;   // doesn't fit in its own area yet
+    cands.push({ id, name, tw, fs, nn });
+  }
+  cands.sort((a, b) => (a.id === selected ? -1 : b.id === selected ? 1 : b.nn - a.nn));
+  const placed = [];
+  const hits = (r, list, skipId) => list.some((q) => (skipId == null || q.id !== skipId) && r.x0 < q.x1 && r.x1 > q.x0 && r.y0 < q.y1 && r.y1 > q.y0);
+  for (const cd of cands) {
+    const bd = badges[cd.id]; if (!bd) continue;
+    const isSel = cd.id === selected;
+    const x = bd.x, ny = bd.y0 - cd.fs * 0.98;
+    const padX = (isSel ? 7 : 3) * u, padY = cd.fs * 0.72;
+    const rect = { id: cd.id, x0: x - cd.tw / 2 - padX, x1: x + cd.tw / 2 + padX, y0: ny - padY, y1: ny + padY };
+    if (!isSel) {
+      if (hits(rect, badgeRects, cd.id)) continue;
+      if (hits(rect, placed)) continue;
+    }
+    placed.push(rect);
+    ctx.save();
+    ctx.font = `700 ${cd.fs}px Inter, Arial, sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    if (isSel) {
+      pill(x, ny, cd.tw + 16 * u, cd.fs * 1.72);
+      ctx.fillStyle = "rgba(7,11,19,0.93)"; ctx.fill();
+      ctx.lineWidth = 1.2 * u; ctx.strokeStyle = "rgba(242,201,107,0.9)"; ctx.stroke();
+      ctx.fillStyle = "#fff6dc";
+      ctx.fillText(cd.name, x, ny + 0.5 * u);
+    } else {
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(3,6,12,0.92)"; ctx.lineWidth = 3.2 * u;
+      ctx.strokeText(cd.name, x, ny);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(cd.name, x, ny);
+    }
+    ctx.restore();
+  }
+}
+
+// Live pass drawn over the cached terrain: selection, alerts, captures, labels
 function drawCellFx(cells, total, validTargets) {
   ctx.lineJoin = "round";
   const now = performance.now();
+  const lite = isLiteMode();
 
-  // travelling sheen sweeping across the raised tiles
-  const cyc = (now / 1400) % 9;
-  if (cyc < 3.2) {
-    const k = cyc / 3.2, bandX = -canvas.width * 0.35 + k * canvas.width * 1.7;
-    const sg = ctx.createLinearGradient(bandX - 130, 0, bandX + 130, canvas.height * 0.4);
-    sg.addColorStop(0, "rgba(255,255,255,0)"); sg.addColorStop(0.5, "rgba(255,255,255,0.11)"); sg.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.fillStyle = sg;
-    for (const c of cells) { if (!c) continue; tracePoly(c.top); ctx.fill(); }
-    ctx.restore();
+  // travelling sheen sweeping across the raised tiles - desktop 3D only
+  if (!lite) {
+    const cyc = (now / 1400) % 9;
+    if (cyc < 3.2) {
+      const k = cyc / 3.2, bandX = -canvas.width * 0.35 + k * canvas.width * 1.7;
+      const sg = ctx.createLinearGradient(bandX - 130, 0, bandX + 130, canvas.height * 0.4);
+      sg.addColorStop(0, "rgba(255,255,255,0)"); sg.addColorStop(0.5, "rgba(255,255,255,0.11)"); sg.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.fillStyle = sg;
+      for (const c of cells) { if (!c) continue; tracePoly(c.top); ctx.fill(); }
+      ctx.restore();
+    }
   }
 
-  // pass 3: targets + selection (drawn above neighbours)
+  // targets + selection (drawn above neighbours)
   const pulse = 0.5 + 0.5 * Math.sin(now / 260);
   if (selected !== null) {
     ctx.save();
-    ctx.lineWidth = 1.6; ctx.strokeStyle = "rgba(242,201,107,0.3)";
-    ctx.setLineDash([5, 5]); ctx.lineDashOffset = -now / 90;
-    validTargets.forEach((id) => { const c = cells[id]; if (c) { tracePoly(c.top); ctx.stroke(); } });
+    if (lite) {
+      // phones: gentle solid highlight on valid targets instead of moving dashes
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = `rgba(255,226,140,${0.26 + pulse * 0.16})`;
+      validTargets.forEach((id) => { const c = cells[id]; if (c) { tracePoly(c.top); ctx.stroke(); } });
+    } else {
+      ctx.lineWidth = 1.6; ctx.strokeStyle = "rgba(242,201,107,0.3)";
+      ctx.setLineDash([5, 5]); ctx.lineDashOffset = -now / 90;
+      validTargets.forEach((id) => { const c = cells[id]; if (c) { tracePoly(c.top); ctx.stroke(); } });
+    }
     ctx.restore();
     const sc = cells[selected];
     if (sc) {
       ctx.save();
-      ctx.shadowColor = "#f2c96b"; ctx.shadowBlur = 18 + pulse * 22;
-      tracePoly(sc.top); ctx.fillStyle = `rgba(255,236,180,${0.10 + pulse * 0.10})`; ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.lineWidth = 3.4; ctx.strokeStyle = "#fff6d8"; ctx.stroke();
+      if (lite) {
+        tracePoly(sc.top); ctx.fillStyle = `rgba(255,236,180,${0.12 + pulse * 0.12})`; ctx.fill();
+        ctx.lineWidth = 6.5; ctx.strokeStyle = "rgba(8,10,16,0.9)"; tracePoly(sc.top); ctx.stroke();
+        ctx.lineWidth = 3.2; ctx.strokeStyle = "#ffd76a"; tracePoly(sc.top); ctx.stroke();
+      } else {
+        ctx.shadowColor = "#f2c96b"; ctx.shadowBlur = 18 + pulse * 22;
+        tracePoly(sc.top); ctx.fillStyle = `rgba(255,236,180,${0.10 + pulse * 0.10})`; ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.lineWidth = 3.4; ctx.strokeStyle = "#fff6d8"; ctx.stroke();
+      }
       ctx.restore();
     }
   }
@@ -2169,8 +2539,16 @@ function drawCellFx(cells, total, validTargets) {
     const pls = 0.5 + 0.5 * Math.sin(now / 110);
     tracePoly(c.top);
     ctx.fillStyle = `rgba(255,40,40,${0.12 + 0.2 * pls})`; ctx.fill();
-    ctx.save(); ctx.lineWidth = 3; ctx.strokeStyle = `rgba(255,70,60,${0.5 + 0.5 * pls})`;
-    ctx.shadowColor = "#ff2a2a"; ctx.shadowBlur = 14; ctx.stroke(); ctx.restore();
+    ctx.save();
+    if (lite) {
+      // phones: high-contrast pulsing red border (no blur)
+      ctx.lineWidth = 3.2 + pls * 2; ctx.strokeStyle = `rgba(255,86,76,${0.6 + 0.4 * pls})`;
+      tracePoly(c.top); ctx.stroke();
+    } else {
+      ctx.lineWidth = 3; ctx.strokeStyle = `rgba(255,70,60,${0.5 + 0.5 * pls})`;
+      ctx.shadowColor = "#ff2a2a"; ctx.shadowBlur = 14; ctx.stroke();
+    }
+    ctx.restore();
   });
 
   // capture effects: white flash + expanding shock ring
@@ -2179,64 +2557,17 @@ function drawCellFx(cells, total, validTargets) {
     const k = (now - f.start) / 1000, c = cells[f.id]; if (!c) return;
     tracePoly(c.top); ctx.fillStyle = `rgba(255,255,255,${0.5 * (1 - k)})`; ctx.fill();
     ctx.save();
-    ctx.strokeStyle = f.color; ctx.globalAlpha = 1 - k; ctx.lineWidth = 4 * (1 - k) + 1;
-    ctx.shadowColor = f.color; ctx.shadowBlur = 16;
-    ctx.beginPath(); ctx.arc(c.cx, c.cy, 12 + k * 85, 0, 6.283); ctx.stroke();
+    ctx.strokeStyle = f.color; ctx.globalAlpha = 1 - k; ctx.lineWidth = (lite ? 3 : 4) * (1 - k) + 1;
+    if (!lite) { ctx.shadowColor = f.color; ctx.shadowBlur = 16; }
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, 12 + k * (lite ? 58 : 85), 0, 6.283); ctx.stroke();
     ctx.restore();
+    if (lite) {                                   // second white ring keeps captures obvious on flat tiles
+      ctx.save(); ctx.globalAlpha = (1 - k) * 0.85; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2 * (1 - k) + 0.6;
+      ctx.beginPath(); ctx.arc(c.cx, c.cy, 6 + k * 46, 0, 6.283); ctx.stroke(); ctx.restore();
+    }
   });
 
-  // pass 4: labels - country name + troop badge
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  // Sizes follow the room each country has: far apart = bigger text, crowded = smaller badge,
-  // and a country's name appears once there is room for it (zoom in to read more names).
-  const u = 1 / V.k;                              // one screen pixel, in map units
-  const key = canvas.width + "x" + canvas.height + "x" + total + selectedMap + state.countries[0].x + "," + state.countries[total - 1].y;
-  if (!drawFrame.nn || drawFrame.nnKey !== key) {   // distance from each country to its closest neighbour
-    drawFrame.nnKey = key; drawFrame.nn = [];
-    for (let i = 0; i < total; i++) {
-      const p = territoryPos(i); let m = 1e9;
-      for (let j = 0; j < total; j++) if (j !== i) { const q = territoryPos(j); m = Math.min(m, Math.hypot(p.x - q.x, p.y - q.y)); }
-      drawFrame.nn[i] = m;
-    }
-  }
-  for (let id = 0; id < total; id++) {
-    const { x, y } = territoryPos(id);
-    const owner = state.owners[id] ? state.players[state.owners[id]] : null;
-    const ring = owner ? (playerBorder(owner.id != null ? owner.id : state.owners[id]) || shade(owner.color, 0.5)) : "rgba(180,195,220,0.6)";
-    const nn = drawFrame.nn[id], b = Math.max(0.55, Math.min(1, nn * V.k / 38));
-
-    const txt = String(state.troops[id]);
-    ctx.font = `800 ${13.5 * b * u}px Inter, Arial, sans-serif`;
-    const w = Math.max(28 * b * u, ctx.measureText(txt).width + 16 * b * u), hh = 21 * b * u, py = y + 3 * b * u;
-    ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,0.55)";
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetY = 1.5;
-    pill(x, py, w, hh);
-    ctx.fillStyle = "rgba(7,12,22,0.82)";
-    ctx.fill();
-    ctx.restore();
-    pill(x, py, w, hh);
-    ctx.lineWidth = 1.5 * b * u;
-    ctx.strokeStyle = ring;
-    ctx.stroke();
-    ctx.fillStyle = "#fff";
-    ctx.fillText(txt, x, py + 0.5 * b * u);
-
-    // country name: only when it fits inside its own area (or when it is the selected country)
-    const fs = 11.5 * Math.max(0.85, b) * u;
-    ctx.font = `700 ${fs}px Inter, Arial, sans-serif`;
-    const name = state.countries[id].name;
-    if (ctx.measureText(name).width <= nn * 0.9 || id === selected) {
-      ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.9)";
-      ctx.shadowBlur = 4;
-      ctx.fillStyle = "rgba(255,255,255,0.95)";
-      ctx.fillText(name, x, py - hh / 2 - fs * 0.7);
-      ctx.restore();
-    }
-  }
+  drawLabels(cells, total, lite);
 }
 
 const ATTACK_COOLDOWN = 7000;   // ms each of your territories must reload after attacking an enemy
@@ -2259,7 +2590,7 @@ function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.save();
-  const left = shakeUntil - performance.now();
+  const left = isLiteMode() ? 0 : shakeUntil - performance.now();
   if (left > 0) { const m = 3.5 * (left / 240); ctx.translate((Math.random() - .5) * 2 * m, (Math.random() - .5) * 2 * m); }
   ctx.translate(V.x, V.y); ctx.scale(V.k, V.k);   // zoom / pan
   drawFrame();
@@ -2357,6 +2688,7 @@ function drawFrame() {
     return;
   }
 
+  applyDisplayColors(state);
   drawOcean();
 
   if (!hasVoronoi) {
@@ -2364,18 +2696,7 @@ function drawFrame() {
     drawWorldBackdrop();
   }
 
-  // legend
-  legend.innerHTML = "";
-  const isTeamMode = state.mode === "teams";
-  Object.values(state.players).forEach((p) => {
-    const item = document.createElement("div");
-    item.className = "legend-item";
-    const alive = p.alive !== false;
-    const teamLabel = isTeamMode ? ` (Team ${p.team + 1})` : "";
-    const bcol = playerBorder(p.id != null ? p.id : null);
-    item.innerHTML = `<span class="dot" style="background:${p.color};${bcol ? `box-shadow:0 0 0 2.5px ${bcol};` : ""}"></span>${p.name}${teamLabel}${p.id === myId ? " (you)" : ""}${!alive ? " ☠" : ""}`;
-    legend.appendChild(item);
-  });
+  paintLegend();
 
   const total = state.countries.length;
   // Borders no longer restrict targets - every other territory on the map
@@ -2392,7 +2713,7 @@ function drawFrame() {
       const layer = ensureTerrain(cells);
       ctx.drawImage(layer, 0, 0, canvas.width, canvas.height);
       drawCellFx(cells, total, validTargets);
-      drawParticles(true);          // drifting embers / snow / motes in front of the tiles
+      if (!isLiteMode()) drawParticles(true);   // drifting motes in front of the 3D tiles (desktop only)
     }
   } else {
     // ---- Fallback: circle markers + border lines (used only if the Voronoi lib failed) ----
@@ -2435,7 +2756,7 @@ function drawFrame() {
       ctx.font = "10px Arial";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(state.countries[id].name, x, y - r - 7);
+      if (id === selected || V.k >= (isLiteMode() ? 1.7 : 1.35)) ctx.fillText(state.countries[id].name, x, y - r - 7);
 
       ctx.fillStyle = "#fff";
       ctx.font = "bold 13px Arial";
@@ -2446,6 +2767,7 @@ function drawFrame() {
   drawMoveAnimations(performance.now());
   drawCooldown();
   ensurePulse();
+  syncStateInfo();
 }
 
 // ================= ZOOM + PAN (all countries stay; you just move in close) =================
@@ -2455,10 +2777,37 @@ function clampView() {
   V.x = Math.min(0, Math.max(canvas.width * (1 - V.k), V.x));
   V.y = Math.min(0, Math.max(canvas.height * (1 - V.k), V.y));
 }
+function requestDraw() {
+  if (requestDraw.queued) return;
+  requestDraw.queued = true;
+  requestAnimationFrame(() => {
+    requestDraw.queued = false;
+    if (state && gameDiv.style.display === "flex") draw();
+  });
+}
 function zoomAt(px, py, k2) {   // keep the point under the finger/cursor still
   V.touched = true; const k1 = V.k; k2 = Math.max(1, Math.min(6, k2));
   V.x = px - (px - V.x) * (k2 / k1); V.y = py - (py - V.y) * (k2 / k1); V.k = k2;
-  clampView(); if (state) draw();
+  clampView(); requestDraw();
+}
+function goToMyLand() {         // "go to my land": centre the view on my states
+  if (!state || !state.owners) return;
+  V.touched = true;
+  const mine = Object.keys(state.owners).filter((i) => state.owners[i] === myId);
+  if (!mine.length) { V.k = 1; V.x = V.y = 0; V.stage = 1; requestDraw(); return; }
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  mine.forEach((i) => { const p = territoryPos(+i); if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x; if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; });
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  let k;
+  if (mine.length === 1) k = canvas.width < 700 ? 2.8 : 2.2;
+  else {
+    const spanX = Math.max(1, maxX - minX), spanY = Math.max(1, maxY - minY);
+    k = Math.min(3, Math.max(1, Math.min((canvas.width * 0.66) / spanX, (canvas.height * 0.62) / spanY)));
+  }
+  V.k = Math.max(1, Math.min(3.2, k));
+  V.x = canvas.width / 2 - cx * V.k; V.y = canvas.height / 2 - cy * V.k;
+  V.stage = 2;
+  clampView(); requestDraw();
 }
 (function () {
   const pts = new Map(); let last = null, moved = 0;
@@ -2472,27 +2821,51 @@ function zoomAt(px, py, k2) {   // keep the point under the finger/cursor still
   canvas.addEventListener("pointermove", (e) => {
     if (!pts.has(e.pointerId)) return;
     const p = pos(e), prev = pts.get(e.pointerId); pts.set(e.pointerId, p);
-    if (pts.size === 2) {                       // two fingers: pinch to zoom, drag to move
+    if (pts.size === 2) {                       // two fingers: pinch to zoom, drag to move (focal point follows the fingers)
       const s = spread(); noTapUntil = Date.now() + 350;
-      if (last && last.d > 0) { V.x += s.x - last.x; V.y += s.y - last.y; zoomAt(s.x, s.y, V.k * s.d / last.d); }
+      if (last && last.d > 0) {
+        V.touched = true;
+        V.x += s.x - last.x; V.y += s.y - last.y;
+        const k2 = Math.max(1, Math.min(6, V.k * s.d / last.d));
+        V.x = s.x - (s.x - V.x) * (k2 / V.k); V.y = s.y - (s.y - V.y) * (k2 / V.k); V.k = k2;
+        clampView(); requestDraw();
+      }
       last = s; return;
     }
     moved += Math.hypot(p.x - prev.x, p.y - prev.y);
-    if (V.k > 1 && moved > 8) { V.touched = true; noTapUntil = Date.now() + 350; V.x += p.x - prev.x; V.y += p.y - prev.y; clampView(); if (state) draw(); }
+    if (V.k > 1 && moved > 8) { V.touched = true; noTapUntil = Date.now() + 350; V.x += p.x - prev.x; V.y += p.y - prev.y; clampView(); requestDraw(); }
   });
-  const up = (e) => { pts.delete(e.pointerId); last = null; if (moved > 8 && V.k > 1) noTapUntil = Date.now() + 350; };
+  const up = (e) => { pts.delete(e.pointerId); if (pts.size === 2) last = spread(); else last = null; if (moved > 8 && V.k > 1) noTapUntil = Date.now() + 350; };
   canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); const p = pos(e); zoomAt(p.x, p.y, V.k * (e.deltaY < 0 ? 1.25 : 0.8)); }, { passive: false });
-  // + / - / reset buttons
+  // zoom / fit / "My land" buttons
   const box = document.createElement("div");
-  box.style.cssText = "position:fixed;right:8px;top:50%;transform:translateY(-50%);z-index:20;display:none;flex-direction:column;gap:6px";
-  [["+", () => zoomAt(canvas.width / 2, canvas.height / 2, V.k * 1.4)], ["−", () => zoomAt(canvas.width / 2, canvas.height / 2, V.k / 1.4)], ["⤢", () => { V.touched = true; V.k = 1; V.x = V.y = 0; if (state) draw(); }]].forEach(([txt, fn]) => {
-    const b = document.createElement("button"); b.textContent = txt; b.type = "button";
-    b.style.cssText = "width:42px;height:42px;padding:0;font-size:22px;line-height:1;letter-spacing:0;border-radius:50%;background:rgba(15,20,35,.85);color:#f2c96b;border:1px solid rgba(242,201,107,.5)";
+  box.id = "zoomBox";
+  box.style.cssText = "position:fixed;right:8px;top:50%;transform:translateY(-50%);z-index:20;display:none;flex-direction:column;align-items:flex-end;gap:6px";
+  [["+", "Zoom in", () => zoomAt(canvas.width / 2, canvas.height / 2, V.k * 1.4)], ["−", "Zoom out", () => zoomAt(canvas.width / 2, canvas.height / 2, V.k / 1.4)], ["⤢", "Fit map", () => { V.touched = true; V.k = 1; V.x = V.y = 0; V.stage = 2; requestDraw(); }]].forEach(([txt, title, fn]) => {
+    const b = document.createElement("button"); b.textContent = txt; b.type = "button"; b.title = title; b.setAttribute("aria-label", title);
+    b.style.cssText = "width:42px;height:42px;padding:0;font-size:22px;line-height:1;letter-spacing:0;border-radius:50%;background:rgba(15,20,35,.88);color:#f2c96b;border:1px solid rgba(242,201,107,.5);box-shadow:0 4px 12px rgba(0,0,0,.4)";
     b.onclick = fn; box.appendChild(b);
   });
+  const landBtn = document.createElement("button");
+  landBtn.id = "goMyLandBtn"; landBtn.type = "button"; landBtn.title = "Go to my land"; landBtn.setAttribute("aria-label", "Go to my land");
+  landBtn.textContent = "★ My land";
+  landBtn.style.cssText = "width:auto;height:38px;padding:0 12px;font-family:'Inter',sans-serif;font-size:11.5px;font-weight:700;letter-spacing:.2px;text-transform:none;border-radius:999px;background:linear-gradient(180deg,#f2c96b,#d4a94a);color:#151a24;border:1px solid rgba(255,255,255,.5);box-shadow:0 4px 12px rgba(0,0,0,.45);white-space:nowrap";
+  landBtn.onclick = goToMyLand;
+  box.appendChild(landBtn);
   document.body.appendChild(box);
-  setInterval(() => { const on = gameDiv.style.display === "flex"; box.style.display = on ? "flex" : "none"; if (!on) { V.stage = 0; V.touched = false; } }, 400);
+  let wasPortrait = false, portraitAt = Date.now();
+  setInterval(() => {
+    const on = gameDiv.style.display === "flex";
+    box.style.display = on ? "flex" : "none";
+    document.body.classList.toggle("in-game", on);
+    // suggest landscape in portrait for a few seconds on entering the game, never blocking play
+    const portrait = on && isLiteMode() && window.innerHeight > window.innerWidth * 1.02 && !surrendered;
+    if (portrait && !wasPortrait) portraitAt = Date.now();
+    wasPortrait = portrait;
+    document.body.classList.toggle("show-rotate", portrait && Date.now() - portraitAt < 9000);
+    if (!on) { V.stage = 0; V.touched = false; }
+  }, 250);
 })();
 
 canvas.addEventListener("click", (e) => {
@@ -2501,13 +2874,14 @@ canvas.addEventListener("click", (e) => {
   if (Date.now() < noTapUntil) return;   // that was a pan or pinch, not a tap
   const id = nearestTerritory((e.offsetX - V.x) / V.k, (e.offsetY - V.y) / V.k);
   if (id === null) return;
+  infoId = id; syncStateInfo(true);      // any tap shows name, owner and troop count
 
   if (selected === null) {
     const canSrc = state.owners[id] === myId;
     if (canSrc) {
       selected = id;
       SFX.select();
-      turnInfo.textContent = `Selected ${state.countries[id].name} (${state.troops[id]} troops). Tap any country to send troops (your own = reinforce, tap ${state.countries[id].name} again to deselect).`;
+      turnInfo.textContent = `Selected ${state.countries[id].name} · tap a target to send troops`;
       draw();
     }
   } else {
@@ -2676,12 +3050,11 @@ let isSoloGame = false;
 const ChatUI = (() => {
   const st = document.createElement("style");
   st.textContent = `
-  #chatRoot { position:fixed; left:12px; bottom:12px; z-index:40; font-family:'Inter',sans-serif; }
+  #chatRoot { position:fixed; left:10px; bottom:calc(68px + env(safe-area-inset-bottom)); z-index:70; font-family:'Inter',sans-serif; }
   #chatRoot button { width:auto; padding:0; letter-spacing:0; text-transform:none; font-family:'Inter',sans-serif; }
-  #chatToggle { width:46px; height:46px; border-radius:50%; font-size:20px; background:rgba(21,26,36,.88); border:1px solid rgba(212,169,74,.5); backdrop-filter:blur(6px); }
-  #chatBadge { position:absolute; top:-4px; right:-4px; min-width:18px; height:18px; border-radius:9px; background:#cf4a37; color:#fff; font-size:11px; line-height:18px; display:none; }
-  #chatPanel { display:none; position:absolute; left:0; bottom:56px; width:min(86vw,300px); padding:10px; border-radius:12px;
-    background:rgba(15,19,28,.9); border:1px solid rgba(212,169,74,.3); backdrop-filter:blur(12px); box-shadow:0 12px 40px rgba(0,0,0,.5); }
+  #chatBadge { position:absolute; top:1px; right:8px; min-width:17px; height:17px; padding:0 4px; border-radius:9px; background:#cf4a37; color:#fff; font-size:10px; line-height:17px; font-weight:700; display:none; pointer-events:none; }
+  #chatPanel { display:none; position:relative; width:min(86vw,300px); padding:10px; border-radius:12px;
+    background:rgba(15,19,28,.96); border:1px solid rgba(212,169,74,.35); box-shadow:0 12px 40px rgba(0,0,0,.55); }
   #chatLog { height:150px; overflow-y:auto; font-size:12.5px; line-height:1.45; color:#ece3cc; margin-bottom:8px; }
   #chatLog div { margin-bottom:3px; word-break:break-word; } #chatLog .sys { color:#93a0b8; font-style:italic; }
   #chatEmojis { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:8px; }
@@ -2700,8 +3073,7 @@ const ChatUI = (() => {
   document.head.appendChild(st);
   const root = document.createElement("div");
   root.id = "chatRoot"; root.style.display = "none";
-  root.innerHTML = `<button id="chatToggle" title="Chat">💬<span id="chatBadge"></span></button>
-    <div id="chatPanel"><div id="chatLog"></div><div id="chatEmojis"></div>
+  root.innerHTML = `<div id="chatPanel"><div id="chatLog"></div><div id="chatEmojis"></div>
     <div id="chatToRow"><span>To:</span><select id="chatTo"><option value="">🌐 Everyone</option></select></div>
     <div id="chatRow"><input id="chatInput" maxlength="120" placeholder="Say something..." autocomplete="off"><button id="chatSend">➤</button></div></div>`;
   document.body.appendChild(root);
@@ -2710,10 +3082,16 @@ const ChatUI = (() => {
   let ref = null, active = false, open = false, unread = 0, lastSend = 0, ready = false;
 
   EMOJIS.forEach((e) => { const b = document.createElement("button"); b.textContent = e; b.onclick = () => send(e); $("chatEmojis").appendChild(b); });
-  $("chatToggle").onclick = () => {
+  const toggle = () => {
     open = !open; $("chatPanel").style.display = open ? "block" : "none"; if (open) refreshTo();
-    if (open) { unread = 0; $("chatBadge").style.display = "none"; $("chatLog").scrollTop = 1e9; }
+    if (open) {
+      unread = 0; const b = $("chatBadge"); if (b) b.style.display = "none"; $("chatLog").scrollTop = 1e9;
+      const bar = document.getElementById("barChat"); if (bar) bar.classList.add("on");
+    } else {
+      const bar = document.getElementById("barChat"); if (bar) bar.classList.remove("on");
+    }
   };
+  const barChat = document.getElementById("barChat"); if (barChat) barChat.onclick = toggle;
   $("chatSend").onclick = () => { send($("chatInput").value); $("chatInput").value = ""; };
   $("chatInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chatSend").click(); });
 
@@ -2776,7 +3154,7 @@ const ChatUI = (() => {
     db.ref("chats/" + roomId).push(msg)
       .catch(() => line("Chat is blocked by your Firebase rules - see the \"chats\" rule fix.", "sys"));
   }
-  function stop() { if (ref) { ref.off(); ref = null; } active = false; root.style.display = "none"; }
+  function stop() { if (ref) { ref.off(); ref = null; } active = false; root.style.display = "none"; open = false; $("chatPanel").style.display = "none"; const bb = document.getElementById("barChat"); if (bb) bb.classList.remove("on"); }
   function start() {
     stop();
     if (typeof db === "undefined" || !db || !roomId) return;
@@ -2787,7 +3165,13 @@ const ChatUI = (() => {
     line("Chat connected. Pick a player in \"To:\" to message them privately.", "sys");
     $("chatTo").dataset.sig = ""; refreshTo();
   }
-  setInterval(() => { if (active && open) refreshTo(); root.style.display = (active && typeof gameDiv !== "undefined" && gameDiv.style.display === "flex") ? "block" : "none"; }, 400);
+  setInterval(() => {
+    if (active && open) refreshTo();
+    const on = active && typeof gameDiv !== "undefined" && gameDiv.style.display === "flex";
+    root.style.display = on ? "block" : "none";
+    const bar = document.getElementById("barChat");
+    if (bar) { bar.disabled = !active; bar.style.opacity = active ? "" : ".4"; if (!on && open) { open = false; $("chatPanel").style.display = "none"; bar.classList.remove("on"); } }
+  }, 400);
   return { start, stop };
 })();
 </script>
@@ -2867,9 +3251,13 @@ function releaseMyStates(st) {
   #tradeBtn { position:fixed; right:12px; bottom:58px; z-index:40; width:auto; padding:9px 14px; font-size:11px; letter-spacing:1px; display:none;
     background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); }
   /* compose panel: small, docked, NO backdrop - the map stays fully playable */
-  #tradePanel { position:fixed; right:12px; bottom:100px; z-index:45; display:none; width:min(92vw,340px); max-height:min(58vh,470px); overflow-y:auto;
+  #tradePanel { position:fixed; right:12px; bottom:calc(66px + env(safe-area-inset-bottom)); z-index:45; display:none; width:min(92vw,340px); max-height:min(56vh,470px); overflow-y:auto;
     padding:12px 12px 14px; border-radius:12px; background:linear-gradient(180deg,rgba(29,36,50,.97),rgba(16,20,29,.97));
     border:1px solid rgba(212,169,74,.45); box-shadow:0 14px 40px rgba(0,0,0,.55); animation:tIn .25s both; font-family:'Inter',sans-serif; }
+  @media (max-width:640px) {
+    #tradePanel { right:8px; left:8px; width:auto; bottom:calc(66px + env(safe-area-inset-bottom)); max-height:52vh; }
+    #tradeStack { top:calc(92px + env(safe-area-inset-top)); right:8px; }
+  }
   #tradePanel .ph { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
   #tradePanel .ph b { font-family:'Cinzel',serif; color:var(--gold-bright); font-size:15px; }
   #tradePanel button.px { width:28px; height:28px; padding:0; font-size:14px; letter-spacing:0; border-radius:50%; background:rgba(255,255,255,.08); border:none; box-shadow:none; }
@@ -2894,7 +3282,7 @@ function releaseMyStates(st) {
   .tyes { background:linear-gradient(180deg,#3f9d5f,#2b6e42) !important; border:1px solid rgba(160,255,190,.45) !important; }
 
   /* stack of offer cards + toasts: container ignores the pointer, so taps go straight to the map */
-  #tradeStack { position:fixed; top:64px; right:12px; z-index:60; width:min(88vw,310px); display:flex; flex-direction:column; gap:8px; pointer-events:none; font-family:'Inter',sans-serif; }
+  #tradeStack { position:fixed; top:92px; right:12px; z-index:60; width:min(88vw,310px); display:flex; flex-direction:column; gap:8px; pointer-events:none; font-family:'Inter',sans-serif; }
   .tcard { pointer-events:auto; padding:11px 12px 12px; border-radius:11px; background:linear-gradient(180deg,rgba(29,36,50,.97),rgba(16,20,29,.97));
     border:1px solid rgba(212,169,74,.5); box-shadow:0 10px 28px rgba(0,0,0,.5); animation:tIn .28s both; overflow:hidden; position:relative; }
   .tcard.out { animation:tOut .3s both; }
@@ -2912,7 +3300,7 @@ function releaseMyStates(st) {
   @keyframes tBar { from{transform:scaleX(1)} to{transform:scaleX(0)} }`;
   document.head.appendChild(st);
 
-  const btn = document.createElement("button"); btn.id = "tradeBtn"; btn.textContent = "🤝 Trade"; document.body.appendChild(btn);
+  const btn = document.getElementById("barTrade") || (() => { const b = document.createElement("button"); b.id = "tradeBtn"; document.body.appendChild(b); return b; })();
   const panel = document.createElement("div"); panel.id = "tradePanel"; document.body.appendChild(panel);
   const stack = document.createElement("div"); stack.id = "tradeStack"; document.body.appendChild(stack);
 
@@ -3232,7 +3620,7 @@ function releaseMyStates(st) {
   });
   setInterval(() => {
     const inGame = gameDiv.style.display === "flex" && !surrendered && roomId;
-    btn.style.display = inGame ? "block" : "none";
+    btn.disabled = !inGame; btn.style.opacity = inGame ? "" : ".4";
     if (!inGame && panel.style.display === "block") closePanel();
     if (roomId !== tRoom) { tRoom = roomId; attach(); }
     if (panel.style.display === "block" && state && state.owners) {    // keep chips fresh if states change hands mid-compose
@@ -3247,19 +3635,20 @@ function releaseMyStates(st) {
 (function () {
   const st = document.createElement("style");
   st.textContent = `
-  #sendModal { position:fixed; inset:0; z-index:150; display:none; align-items:flex-end; justify-content:center; padding-bottom:18px; background:rgba(5,8,14,.55); }
-  #sendModal .box { width:min(94vw,380px); padding:18px 18px 16px; border-radius:14px; background:linear-gradient(180deg,#1d2432,#10141d);
-    border:1px solid rgba(212,169,74,.45); box-shadow:0 20px 60px rgba(0,0,0,.6); animation:fadeUp .25s both; text-align:center; }
-  #sendModal h3 { font-family:'Cinzel',serif; font-size:15px; color:var(--gold-bright); margin-bottom:4px; }
-  #sendModal .sub { font-size:12px; color:var(--muted); margin-bottom:10px; }
-  #sendModal .big { font:800 28px 'Inter',sans-serif; color:#fff; margin:4px 0 2px; }
-  #sendModal .big small { font-size:13px; color:var(--muted); font-weight:600; }
-  #sendModal input[type=range] { width:100%; margin:8px 0 10px; accent-color:#d4a94a; height:28px; }
-  #sendModal .chips, #sendModal .row { display:flex; gap:8px; }
-  #sendModal .chips { margin-bottom:12px; }
-  #sendModal button { width:100%; padding:10px 6px; font-size:11.5px; letter-spacing:1px; }
-  #sendModal .chips button { background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); padding:8px 4px; }
-  #sendModal .cancel { background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); }`;
+  #sendModal { position:fixed; inset:0; z-index:150; display:none; align-items:flex-end; justify-content:center; padding:12px 12px calc(14px + env(safe-area-inset-bottom)); background:rgba(5,8,14,.5); }
+  #sendModal .box { width:min(94vw,360px); padding:14px 14px 12px; border-radius:14px; background:linear-gradient(180deg,#1d2432,#10141d);
+    border:1px solid rgba(212,169,74,.45); box-shadow:0 20px 60px rgba(0,0,0,.6); animation:fadeUp .22s both; text-align:center; font-family:'Inter',sans-serif; }
+  #sendModal h3 { font-family:'Cinzel',serif; font-size:14px; color:var(--gold-bright); margin-bottom:2px; line-height:1.25; }
+  #sendModal .sub { font-size:11px; color:var(--muted); margin-bottom:6px; }
+  #sendModal .big { font:800 26px 'Inter',sans-serif; color:#fff; margin:0 0 8px; line-height:1.1; }
+  #sendModal .big small { font-size:12px; color:var(--muted); font-weight:600; }
+  #sendModal .chips, #sendModal .row { display:flex; gap:6px; }
+  #sendModal .chips { margin-bottom:10px; }
+  #sendModal .chips button { flex:1 1 0; background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.22); padding:9px 2px; font-size:12px; letter-spacing:0; border-radius:9px; }
+  #sendModal .chips button.on { background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; border-color:rgba(255,255,255,.5); }
+  #sendModal .row button { flex:1 1 0; padding:12px 6px; font-size:12px; letter-spacing:.4px; border-radius:10px; }
+  #sendModal .cancel { background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); }
+  #sendModal #sndGo { background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; border:1px solid rgba(255,255,255,.5); font-weight:800; }`;
   document.head.appendChild(st);
   const modal = document.createElement("div"); modal.id = "sendModal"; document.body.appendChild(modal);
   let ctxSend = null;
@@ -3273,34 +3662,37 @@ function releaseMyStates(st) {
     if (max < 1) { SFX.denied(); turnInfo.textContent = `${state.countries[from].name} needs at least 2 troops to send any.`; return; }
     ctxSend = { from, to, friendly };
     const def = Math.min(max, Math.max(1, Math.floor(state.troops[from] * 0.7)));
+    let amount = def;
     const verb = friendly ? "Reinforce" : "Attack";
     modal.innerHTML = `<div class="box">
       <h3>${verb}: ${state.countries[from].name} → ${state.countries[to].name}</h3>
-      <div class="sub">Choose how many troops to send</div>
-      <div class="big"><span id="sndVal">${def}</span> <small>/ <span id="sndMax">${max}</span> available</small></div>
-      <input type="range" id="sndRange" min="1" max="${max}" step="1" value="${def}">
-      <div class="chips"><button data-p="0.25">25%</button><button data-p="0.5">50%</button><button data-p="0.75">75%</button><button data-p="1">MAX</button></div>
-      <div class="row"><button class="cancel" id="sndCancel">Cancel</button><button id="sndGo">${friendly ? "Send" : "Attack!"}</button></div></div>`;
+      <div class="sub">How many troops to send?</div>
+      <div class="big"><span id="sndVal">${amount}</span> <small>/ ${max} available</small></div>
+      <div class="chips"><button type="button" data-p="0.25">25%</button><button type="button" data-p="0.5">50%</button><button type="button" data-p="0.75">75%</button><button type="button" data-p="1">Max</button></div>
+      <div class="row"><button class="cancel" id="sndCancel" type="button">Cancel</button><button id="sndGo" type="button">${friendly ? "Send" : "Attack!"}</button></div></div>`;
     modal.style.display = "flex";
-    const range = modal.querySelector("#sndRange"), val = modal.querySelector("#sndVal");
-    range.oninput = () => { val.textContent = range.value; };
-    modal.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
-      range.value = Math.max(1, Math.round(+range.max * +b.dataset.p)); val.textContent = range.value;
-    }));
+    const val = modal.querySelector("#sndVal"), chipBtns = [...modal.querySelectorAll(".chips button")];
+    const setAmount = (n) => {
+      amount = Math.max(1, Math.min(max, Math.round(n)));
+      val.textContent = amount;
+      chipBtns.forEach((b) => b.classList.toggle("on", Math.round(max * +b.dataset.p) === amount || (+b.dataset.p === 1 && amount === max)));
+    };
+    setAmount(def);
+    chipBtns.forEach((b) => (b.onclick = () => setAmount(b.dataset.p === "1" ? max : max * +b.dataset.p)));
     modal.querySelector("#sndCancel").onclick = close;                 // keeps your state selected
     modal.onclick = (e) => { if (e.target === modal) close(); };
     modal.querySelector("#sndGo").onclick = () => {
       const c = ctxSend; if (!c) return;
       close();
       if (surrendered || !state || state.owners[c.from] !== myId) { selected = null; draw(); return; }   // lost the state meanwhile
-      const amount = Math.min(+range.value, maxFor(c.from));
-      if (amount < 1) { SFX.denied(); return; }
+      const amt = Math.min(amount, maxFor(c.from));
+      if (amt < 1) { SFX.denied(); return; }
       if (!c.friendly) {
         const now = performance.now(), readyAt = reloadAt[c.from] || 0;
         if (now < readyAt) { SFX.denied(); turnInfo.textContent = `${state.countries[c.from].name} is reloading... ${Math.ceil((readyAt - now) / 1000)}s`; return; }
         reloadAt[c.from] = now + ATTACK_COOLDOWN;
       }
-      socket.emit("attack", { roomId, from: c.from, to: c.to, amount });
+      socket.emit("attack", { roomId, from: c.from, to: c.to, amount: amt });
       selected = null;
       turnInfo.textContent = "Tap your territory, then tap any territory (even your own) to send troops there";
       draw();
