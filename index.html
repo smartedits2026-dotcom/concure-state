@@ -672,11 +672,16 @@ renderPlayerCountOptions();
 
 // ---- Map themes (selected before playing, sent to the server as `map`) ----
 const MAPS = {
-  classic: { name: "Classic",  bg0: "#14375a", bg1: "#050c17", neutral: "#4a586f", border: "#050c17", rim: "rgba(200,220,255,0.18)", pattern: null, swatch: "#4a586f" },
-  desert:  { name: "Desert",   bg0: "#4a3418", bg1: "#150d05", neutral: "#9a7d52", border: "#2a1a0a", rim: "rgba(255,225,170,0.25)", pattern: "dots", patternColor: "rgba(60,35,10,0.45)", swatch: "#c9a45f" },
-  arctic:  { name: "Arctic",   bg0: "#2c5878", bg1: "#07131f", neutral: "#8aa4bd", border: "#0c2034", rim: "rgba(255,255,255,0.35)", pattern: "lines", patternColor: "rgba(255,255,255,0.22)", swatch: "#cfe6f7" },
-  volcanic:{ name: "Volcanic", bg0: "#3a1410", bg1: "#0c0303", neutral: "#4d3c3a", border: "#100505", rim: "rgba(255,120,50,0.38)", pattern: "embers", patternColor: "rgba(255,110,40,0.55)", swatch: "#e0501f" },
-  neon:    { name: "Neon Grid",bg0: "#0c1f3d", bg1: "#02040a", neutral: "#18233d", border: "#02040a", rim: "rgba(0,229,255,0.5)", pattern: "grid", patternColor: "rgba(0,229,255,0.2)", swatch: "#00e5ff" }
+  classic: { name: "Classic",  bg0: "#14375a", bg1: "#050c17", neutral: "#4a586f", border: "#050c17", rim: "rgba(200,220,255,0.18)", pattern: "contour", patternColor: "rgba(210,230,255,0.30)", swatch: "#4a586f",
+             glow: "#4fb3ff", deep: "#01040b", gap: 7.6, depth: 24, deco: "peaks" },
+  desert:  { name: "Desert",   bg0: "#4a3418", bg1: "#150d05", neutral: "#9a7d52", border: "#2a1a0a", rim: "rgba(255,225,170,0.25)", pattern: "dots", patternColor: "rgba(255,225,170,0.34)", swatch: "#c9a45f",
+             glow: "#ffb347", deep: "#0b0501", gap: 7.8, depth: 23, deco: "dunes" },
+  arctic:  { name: "Arctic",   bg0: "#2c5878", bg1: "#07131f", neutral: "#8aa4bd", border: "#0c2034", rim: "rgba(255,255,255,0.35)", pattern: "lines", patternColor: "rgba(255,255,255,0.30)", swatch: "#cfe6f7",
+             glow: "#9fe4ff", deep: "#020a14", gap: 7.4, depth: 26, deco: "ice" },
+  volcanic:{ name: "Volcanic", bg0: "#3a1410", bg1: "#0c0303", neutral: "#4d3c3a", border: "#100505", rim: "rgba(255,120,50,0.38)", pattern: "embers", patternColor: "rgba(255,140,60,0.6)", swatch: "#e0501f",
+             glow: "#ff6a2a", deep: "#070101", gap: 8.2, depth: 28, deco: "lava" },
+  neon:    { name: "Neon Grid",bg0: "#0c1f3d", bg1: "#02040a", neutral: "#18233d", border: "#02040a", rim: "rgba(0,229,255,0.5)", pattern: "grid", patternColor: "rgba(0,229,255,0.4)", swatch: "#00e5ff",
+             glow: "#00e5ff", deep: "#01030a", gap: 7.8, depth: 28, deco: "circuit" }
 };
 let selectedMap = "classic";
 function renderMapPickers() {
@@ -1085,6 +1090,13 @@ function drawWorldBackdrop() {
 // the simple circle-marker map further below so the game still works.
 const hasVoronoi = typeof d3 !== "undefined" && !!d3.Delaunay;
 
+// Ocean margin around the floating landmass (keeps the island framed in water)
+function mapInsets() {
+  const w = canvas.width, h = canvas.height;
+  const ix = Math.round(Math.max(10, Math.min(46, w * 0.042)));
+  const iy = Math.round(Math.max(8, Math.min(32, h * 0.04)));
+  return { x: ix, y: iy, w: Math.max(40, w - ix * 2), h: Math.max(40, h - iy * 2) };
+}
 function buildVoronoi() {
   const total = state.countries.length;
   const points = [];
@@ -1092,8 +1104,9 @@ function buildVoronoi() {
     const p = territoryPos(id);
     points.push([p.x, p.y]);
   }
+  const m = mapInsets();
   const delaunay = d3.Delaunay.from(points);
-  return delaunay.voronoi([0, 0, canvas.width, canvas.height]);
+  return delaunay.voronoi([m.x, m.y, m.x + m.w, m.y + m.h]);
 }
 document.getElementById("soloBtn").onclick = () => findMatch(true);
 document.getElementById("onlineBtn").onclick = () => findMatch(false);
@@ -1228,112 +1241,398 @@ socket.on("gameOver", ({ winners, names, teamMode }) => {
 });
 } // end if (socket)
 
-// ---- Marching-dots animation for attacks/reinforcements ----
+// ---- Missile salvos: SVG missile assets, arcing 3D flight, smoke trails & explosions ----
 let moveAnimations = [];
+let trailPuffs = [];      // billowing smoke puffs left behind missiles / explosions
+let fxParticles = [];     // glowing embers, sparks and impact smoke
+let explosions = [];      // fireball + shockwave bursts at impact points
+let fxLastT = 0;
 let animLoopRunning = false;
+
+function fxCap(arr, max) { if (arr.length > max) arr.splice(0, arr.length - max); }
 
 function spawnMoveAnimation(from, to, amount, owner, duration) {
   if (!state || !state.countries) return;
   const dotCount = Math.max(2, Math.min(8, Math.round(amount / 4)));
   const color = (owner && state.players[owner]) ? state.players[owner].color : "#fff";
+  // whether it's really a reinforcement isn't known until the troops land
+  // (target owner can change mid-flight), so it's decided once at arrival
   moveAnimations.push({
-    from, to, color,
-    dotCount,
+    from, to, color, dotCount,
     start: performance.now(),
-    // whether it's really a reinforcement isn't known until the troops land
-    // (target owner can change mid-flight), so it's decided once at arrival
-    duration: duration || 1500
+    duration: duration || 1500,
+    seed: Math.random(), launched: false, impacted: false,
+    emitAcc: new Array(dotCount).fill(0), trailN: new Array(dotCount).fill(0)
   });
   SFX.launch();
-  setTimeout(() => { SFX.impact(); shakeUntil = performance.now() + 240; }, duration || 1500);
+  if (SFX.whistle) SFX.whistle();
+  setTimeout(() => { SFX.impact(); shakeUntil = performance.now() + 280; }, duration || 1500);
   if (!animLoopRunning) {
     animLoopRunning = true;
+    fxLastT = 0;
     requestAnimationFrame(animationLoop);
   }
 }
 
 function animationLoop(now) {
-  moveAnimations = moveAnimations.filter((a) => now - a.start < a.duration);
   draw();
-  if (moveAnimations.length > 0) {
+  moveAnimations = moveAnimations.filter((a) => !a.impacted);
+  if (moveAnimations.length || trailPuffs.length || fxParticles.length || explosions.length) {
     requestAnimationFrame(animationLoop);
   } else {
     animLoopRunning = false;
   }
 }
 
-function drawMissile(x, y, ang, color, sc) {
+// ---- SVG missile assets (inline data URIs, generated per team colour) ----
+const missileAssets = {};
+function missileSvgDefs(color) {
+  const hi = tint(color, 0.32), lo = tint(color, -0.42);
+  return `<defs>
+    <linearGradient id="mb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".35" stop-color="#e7eef8"/><stop offset=".7" stop-color="#9aa8bf"/><stop offset="1" stop-color="#58657c"/></linearGradient>
+    <linearGradient id="mt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${hi}"/><stop offset=".55" stop-color="${color}"/><stop offset="1" stop-color="${lo}"/></linearGradient>
+    <linearGradient id="mg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fe0ff"/><stop offset=".5" stop-color="#1d4f7a"/><stop offset="1" stop-color="#0b2138"/></linearGradient>
+    <linearGradient id="mn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a465c"/><stop offset="1" stop-color="#131a26"/></linearGradient>
+  </defs>`;
+}
+function makeMissileSvg(color, kind) {
+  const open = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 44" width="240" height="88">` + missileSvgDefs(color);
+  if (kind === "cruise") {
+    return open + `<g stroke="#0a0f18" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M34 13 L10 5 L16 2 L40 10 Z" fill="url(#mt)"/>
+      <path d="M34 31 L10 39 L16 42 L40 34 Z" fill="url(#mt)"/>
+      <rect x="7" y="17" width="14" height="10" rx="2.2" fill="#2b3342"/>
+      <path d="M62 12.2 C54 6.5 42 2.4 30 1 L40 7.5 L58 13.4 Z" fill="url(#mt)"/>
+      <path d="M62 31.8 C54 37.5 42 41.6 30 43 L40 36.5 L58 30.6 Z" fill="url(#mt)"/>
+      <path d="M18 16.5 C32 10.5 58 9.6 84 11.4 C99 12.6 108 17 116 22 C108 27 99 31.4 84 32.6 C58 34.4 32 33.5 18 27.5 Z" fill="url(#mb)"/>
+      <path d="M98 12.8 C105 14.8 111 18.4 116 22 C111 25.6 105 29.2 98 31.2 C101.5 26 101.5 18 98 12.8 Z" fill="url(#mn)"/>
+      <path d="M36 9.4 L41 9.2 L41 34.8 L36 34.6 Z" fill="url(#mt)" stroke-width="1.1"/>
+      <ellipse cx="82" cy="16" rx="7" ry="2.8" fill="url(#mg)" stroke-width="1.1"/>
+      <circle cx="52" cy="12.6" r=".9" fill="#5a677e" stroke="none"/>
+      <circle cx="66" cy="12.3" r=".9" fill="#5a677e" stroke="none"/>
+      <circle cx="52" cy="31.4" r=".9" fill="#3c475a" stroke="none"/>
+      <circle cx="66" cy="31.7" r=".9" fill="#3c475a" stroke="none"/>
+    </g>
+    <path d="M26 13.6 C44 10.6 66 10.2 86 11.8" fill="none" stroke="#ffffff" stroke-opacity=".85" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M76 15 C79 13.8 84 13.8 87 15" fill="none" stroke="#ffffff" stroke-opacity=".7" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+  }
+  if (kind === "heavy") {
+    return open + `<g stroke="#0a0f18" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M34 13 L5 1 L16 4 L42 11 Z" fill="url(#mt)"/>
+      <path d="M34 31 L5 43 L16 40 L42 33 Z" fill="url(#mt)"/>
+      <path d="M86 8.4 L82 1 L92 5.6 Z" fill="url(#mt)"/>
+      <path d="M86 35.6 L82 43 L92 38.4 Z" fill="url(#mt)"/>
+      <rect x="5" y="13" width="16" height="18" rx="3" fill="#2b3342"/>
+      <path d="M20 13 C34 5.5 60 3.5 84 7 C98 9.5 109 16 118 22 C109 28 98 34.5 84 37 C60 40.5 34 38.5 20 31 Z" fill="url(#mb)"/>
+      <path d="M89 8.2 C100 11 110 16.5 118 22 C110 27.5 100 33 89 35.8 C95 28 95 16 89 8.2 Z" fill="url(#mt)"/>
+      <path d="M46 4.2 L56 3.6 L56 40.4 L46 39.8 Z" fill="url(#mt)" stroke-width="1.3"/>
+      <path d="M30 8.4 L37 7.6 L37 36.4 L30 35.6 Z" fill="#f2c96b" stroke-width="1.2"/>
+      <ellipse cx="72" cy="15" rx="9" ry="3.6" fill="url(#mg)" stroke-width="1.3"/>
+      <circle cx="63" cy="10.2" r="1.1" fill="#5a677e" stroke="none"/>
+      <circle cx="63" cy="33.8" r="1.1" fill="#3c475a" stroke="none"/>
+      <circle cx="80" cy="9.6" r="1.1" fill="#5a677e" stroke="none"/>
+      <circle cx="80" cy="34.4" r="1.1" fill="#3c475a" stroke="none"/>
+    </g>
+    <path d="M32 9.4 C48 6.2 66 5.8 84 8.6" fill="none" stroke="#ffffff" stroke-opacity=".85" stroke-width="2" stroke-linecap="round"/>
+    <path d="M66 13.6 C69 12.4 75 12.4 78 13.6" fill="none" stroke="#ffffff" stroke-opacity=".7" stroke-width="1.2" stroke-linecap="round"/></svg>`;
+  }
+  return open + `<g stroke="#0a0f18" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M28 14 L7 3 L19 5 L36 13 Z" fill="url(#mt)"/>
+    <path d="M28 30 L7 41 L19 39 L36 31 Z" fill="url(#mt)"/>
+    <rect x="6" y="16" width="14" height="12" rx="2.5" fill="#2b3342"/>
+    <path d="M18 15 C28 8 60 6 84 10 C97 12.5 106 17 115 22 C106 27 97 31.5 84 34 C60 38 28 36 18 29 Z" fill="url(#mb)"/>
+    <path d="M92 11.9 C101 14 108 18 115 22 C108 26 101 30 92 32.1 C96.5 26 96.5 18 92 11.9 Z" fill="url(#mt)"/>
+    <path d="M41 9.2 L49 8.8 L49 35.2 L41 34.8 Z" fill="url(#mt)" stroke-width="1.2"/>
+    <ellipse cx="72" cy="16.4" rx="9.5" ry="3.6" fill="url(#mg)" stroke-width="1.3"/>
+    <circle cx="58" cy="12.6" r="1" fill="#5a677e" stroke="none"/>
+    <circle cx="86" cy="14" r="1" fill="#5a677e" stroke="none"/>
+    <circle cx="58" cy="31.4" r="1" fill="#3c475a" stroke="none"/>
+    <circle cx="86" cy="30" r="1" fill="#3c475a" stroke="none"/>
+  </g>
+  <path d="M28 13.2 C44 10 66 9.6 84 12" fill="none" stroke="#ffffff" stroke-opacity=".85" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M66 15.2 C69 14 74 14 77 15.2" fill="none" stroke="#ffffff" stroke-opacity=".7" stroke-width="1.2" stroke-linecap="round"/></svg>`;
+}
+function getMissileAsset(color, kind) {
+  const key = color + "|" + kind;
+  if (!missileAssets[key]) {
+    const entry = { img: new Image(), ready: false };
+    entry.img.onload = () => { entry.ready = true; };
+    entry.img.onerror = () => { entry.ready = false; };
+    entry.img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(makeMissileSvg(color, kind));
+    missileAssets[key] = entry;
+  }
+  return missileAssets[key];
+}
+function drawMissileFallback(g, color) {
+  g.strokeStyle = "#0a0f18"; g.lineWidth = 2; g.lineJoin = "round";
+  g.fillStyle = color;
+  g.beginPath(); g.moveTo(28, 15); g.lineTo(8, 4); g.lineTo(36, 12); g.closePath(); g.fill(); g.stroke();
+  g.beginPath(); g.moveTo(28, 29); g.lineTo(8, 40); g.lineTo(36, 32); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = "#e7eef8";
+  g.beginPath(); g.moveTo(18, 15); g.quadraticCurveTo(60, 6, 90, 12); g.lineTo(114, 22); g.lineTo(90, 32); g.quadraticCurveTo(60, 38, 18, 29); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = color;
+  g.beginPath(); g.moveTo(92, 12); g.lineTo(114, 22); g.lineTo(92, 32); g.closePath(); g.fill(); g.stroke();
+}
+function drawMissileSprite(g, x, y, ang, color, len, kind, now, idx) {
+  const asset = getMissileAsset(color, kind);
+  const s = len / 120;
+  const flick = 0.86 + 0.22 * Math.sin(now / 28 + idx * 2.1) + Math.random() * 0.14;
+  g.save();
+  g.translate(x, y); g.rotate(ang); g.scale(s, s);
+  // engine glow + exhaust flame (additive)
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  const eg = g.createRadialGradient(6, 22, 0, 6, 22, 48 * flick);
+  eg.addColorStop(0, "rgba(255,240,180,0.95)"); eg.addColorStop(0.28, "rgba(255,150,50,0.55)"); eg.addColorStop(1, "rgba(255,60,10,0)");
+  g.fillStyle = eg; g.beginPath(); g.arc(6, 22, 48 * flick, 0, 6.283); g.fill();
+  const fl = (50 + 32 * Math.random()) * flick;
+  const fg = g.createLinearGradient(10, 22, 10 - fl, 22);
+  fg.addColorStop(0, "rgba(255,255,238,1)"); fg.addColorStop(0.22, "rgba(255,212,96,0.95)"); fg.addColorStop(0.55, "rgba(255,120,32,0.72)"); fg.addColorStop(1, "rgba(255,50,10,0)");
+  g.fillStyle = fg;
+  g.beginPath(); g.moveTo(10, 13); g.quadraticCurveTo(-fl * 0.42, 16, 8 - fl, 22); g.quadraticCurveTo(-fl * 0.42, 28, 10, 31); g.closePath(); g.fill();
+  const cg = g.createLinearGradient(10, 22, 10 - fl * 0.5, 22);
+  cg.addColorStop(0, "rgba(255,255,255,0.95)"); cg.addColorStop(1, "rgba(255,224,130,0)");
+  g.fillStyle = cg; g.beginPath(); g.moveTo(10, 18); g.lineTo(10 - fl * 0.5, 22); g.lineTo(10, 26); g.closePath(); g.fill();
+  g.restore();
+  // missile body asset with a soft shadow for altitude
+  if (asset.ready) {
+    g.save(); g.shadowColor = "rgba(0,0,0,0.5)"; g.shadowBlur = 14; g.shadowOffsetY = 8;
+    g.drawImage(asset.img, 0, 0, 120, 44);
+    g.restore();
+  } else {
+    drawMissileFallback(g, color);
+  }
+  g.restore();
+}
+
+// ---- Smoke trails, embers, fireballs ----
+function drawTrailPuffs() {
   ctx.save();
-  ctx.translate(x, y); ctx.rotate(ang); ctx.scale(sc, sc);
-  const fl = 14 + Math.random() * 8;                       // exhaust flame
-  const fg = ctx.createLinearGradient(-9, 0, -9 - fl, 0);
-  fg.addColorStop(0, "#fffbe0"); fg.addColorStop(0.35, "#ffb43a"); fg.addColorStop(1, "rgba(255,70,20,0)");
-  ctx.fillStyle = fg;
-  ctx.beginPath(); ctx.moveTo(-8, -3.5); ctx.lineTo(-9 - fl, 0); ctx.lineTo(-8, 3.5); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = color;                                    // fins
-  ctx.beginPath(); ctx.moveTo(-2, -3.5); ctx.lineTo(-10, -9); ctx.lineTo(-10, -3.5); ctx.closePath(); ctx.fill();
-  ctx.beginPath(); ctx.moveTo(-2, 3.5); ctx.lineTo(-10, 9); ctx.lineTo(-10, 3.5); ctx.closePath(); ctx.fill();
-  ctx.shadowColor = color; ctx.shadowBlur = 16;             // body
-  ctx.fillStyle = "#eef2f8";
-  ctx.beginPath(); ctx.moveTo(16, 0); ctx.quadraticCurveTo(9, -4.5, 2, -3.8); ctx.lineTo(-9, -3.8);
-  ctx.lineTo(-9, 3.8); ctx.lineTo(2, 3.8); ctx.quadraticCurveTo(9, 4.5, 16, 0); ctx.closePath(); ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = color;                                    // team band + nose
-  ctx.fillRect(-5, -3.8, 6, 7.6);
-  ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(9, -3.4); ctx.lineTo(9, 3.4); ctx.closePath(); ctx.fill();
-  ctx.lineWidth = 1; ctx.strokeStyle = "rgba(0,0,0,0.55)";
-  ctx.beginPath(); ctx.moveTo(16, 0); ctx.quadraticCurveTo(9, -4.5, 2, -3.8); ctx.lineTo(-9, -3.8); ctx.stroke();
+  for (const p of trailPuffs) {
+    const k = Math.max(0, Math.min(1, p.life / p.maxLife));
+    const t = Math.max(0, Math.min(255, p.tone));
+    ctx.fillStyle = `rgba(${Math.round(t * 0.6)},${Math.round(t * 0.64)},${Math.round(t * 0.72)},${p.alpha * 0.55 * k})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+    ctx.fillStyle = `rgba(${Math.round(t)},${Math.round(Math.min(255, t + 6))},${Math.round(Math.min(255, t + 16))},${p.alpha * 0.78 * k})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 0.62, 0, 6.283); ctx.fill();
+  }
   ctx.restore();
+}
+function drawFxParticles() {
+  if (!fxParticles.length) return;
+  ctx.save();                                    // impact smoke (normal blend)
+  for (const p of fxParticles) {
+    if (p.kind !== "smoke") continue;
+    const k = Math.max(0, p.life / p.maxLife);
+    const [r, g, b] = parseColor(p.color);
+    ctx.fillStyle = `rgba(${r},${g},${b},${0.42 * k})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1.9 - k * 0.8), 0, 6.283); ctx.fill();
+  }
+  ctx.restore();
+  ctx.save();                                    // glowing embers / sparks (additive)
+  ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round";
+  for (const p of fxParticles) {
+    if (p.kind === "smoke") continue;
+    const k = Math.max(0, Math.min(1, p.life / (p.maxLife * 0.6)));
+    const tx = p.x - p.vx * 0.032, ty = p.y - p.vy * 0.032;
+    ctx.strokeStyle = p.color;
+    ctx.globalAlpha = k * 0.32; ctx.lineWidth = p.size * 2.8;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.globalAlpha = k; ctx.lineWidth = p.size;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(tx, ty); ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawExplosions(now) {
+  if (!explosions.length) return;
+  for (const e of explosions) {
+    const k = Math.max(0, Math.min(1, (now - e.start) / e.dur));
+    const sc = e.sc;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    // warm light pooling on the tile below the blast
+    const glowA = Math.max(0, 1 - k) * 0.5;
+    const gg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, 170 * sc);
+    gg.addColorStop(0, withAlpha(e.color, glowA * 0.55));
+    gg.addColorStop(0.5, withAlpha(e.color, glowA * 0.18));
+    gg.addColorStop(1, withAlpha(e.color, 0));
+    ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(e.x, e.y, 170 * sc, 0, 6.283); ctx.fill();
+    // twin outer shockwave rings + one fast inner ring
+    const r1 = (14 + k * 150) * sc;
+    ctx.globalAlpha = Math.max(0, 1 - k) * 0.9;
+    ctx.strokeStyle = "#fff6d6"; ctx.lineWidth = Math.max(0.6, (1 - k) * 6 * sc);
+    ctx.beginPath(); ctx.arc(e.x, e.y, r1, 0, 6.283); ctx.stroke();
+    ctx.globalAlpha = Math.max(0, 1 - k) * 0.6;
+    ctx.strokeStyle = e.color; ctx.lineWidth = Math.max(0.6, (1 - k) * 3.4 * sc);
+    ctx.beginPath(); ctx.arc(e.x, e.y, r1 * 1.32, 0, 6.283); ctx.stroke();
+    const r2 = (8 + k * 84) * sc, k2 = Math.max(0, 1 - k * 1.6);
+    ctx.globalAlpha = k2 * 0.8; ctx.strokeStyle = "#ffe9a8"; ctx.lineWidth = Math.max(0.6, k2 * 3 * sc);
+    ctx.beginPath(); ctx.arc(e.x, e.y, r2, 0, 6.283); ctx.stroke();
+    // fireball: white-hot core -> amber -> ember red
+    const fb = Math.min(1, k * 6), fade = Math.max(0, 1 - k * 1.25);
+    const R = (18 + fb * 78) * sc;
+    if (fade > 0.01) {
+      ctx.globalAlpha = 1;
+      const rg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, R);
+      rg.addColorStop(0, `rgba(255,255,246,${0.98 * fade})`);
+      rg.addColorStop(0.2, `rgba(255,235,150,${0.95 * fade})`);
+      rg.addColorStop(0.44, `rgba(255,172,60,${0.8 * fade})`);
+      rg.addColorStop(0.72, `rgba(255,96,28,${0.46 * fade})`);
+      rg.addColorStop(1, "rgba(255,50,14,0)");
+      ctx.fillStyle = rg;
+      ctx.beginPath(); ctx.arc(e.x, e.y, R, 0, 6.283); ctx.fill();
+      // tiny white-hot flash right at detonation
+      if (k < 0.22) {
+        const cR = (10 + k * 120) * sc, cA = 1 - k / 0.22;
+        const cg = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, cR);
+        cg.addColorStop(0, `rgba(255,255,255,${0.95 * cA})`);
+        cg.addColorStop(0.5, `rgba(255,240,190,${0.55 * cA})`);
+        cg.addColorStop(1, "rgba(255,210,120,0)");
+        ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(e.x, e.y, cR, 0, 6.283); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+}
+function spawnImpactFx(a, to, sc, now) {
+  explosions.push({ x: to.x, y: to.y, start: now, dur: 1100, color: a.color, sc, seed: Math.random() });
+  const n = Math.round(20 + a.dotCount * 4);
+  for (let i = 0; i < n; i++) {
+    const ang = Math.random() * 6.283, sp = (40 + Math.random() * 230) * sc * (i < 8 ? 1.5 : 1);
+    if (i < n * 0.68) {
+      fxParticles.push({ x: to.x + (Math.random() - 0.5) * 12 * sc, y: to.y + (Math.random() - 0.5) * 12 * sc,
+        vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 70 * sc, grav: 280 * sc, drag: 0.96,
+        life: 0.45 + Math.random() * 0.6, maxLife: 1.05, size: (1.5 + Math.random() * 2.2) * sc,
+        color: Math.random() > 0.38 ? (Math.random() > 0.5 ? "#ffd36a" : "#ff8a2a") : a.color, kind: "ember" });
+    } else {
+      fxParticles.push({ x: to.x + (Math.random() - 0.5) * 16 * sc, y: to.y + (Math.random() - 0.5) * 16 * sc,
+        vx: Math.cos(ang) * sp * 0.45, vy: Math.sin(ang) * sp * 0.45 - 40 * sc, grav: -30 * sc, drag: 0.93,
+        life: 0.55 + Math.random() * 0.5, maxLife: 1.05, size: (4 + Math.random() * 5) * sc, color: "#5a6478", kind: "smoke" });
+    }
+  }
+  for (let i = 0; i < 7; i++) {
+    trailPuffs.push({ x: to.x + (Math.random() - 0.5) * 26 * sc, y: to.y + (Math.random() - 0.5) * 20 * sc,
+      vx: (Math.random() - 0.5) * 34 * sc, vy: (-16 - Math.random() * 28) * sc, r: (7 + Math.random() * 6) * sc,
+      grow: (20 + Math.random() * 14) * sc, life: 0.7 + Math.random() * 0.55, maxLife: 1.25, tone: 78 + Math.random() * 55, alpha: 0.5 });
+  }
+  fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
 }
 
 function drawMoveAnimations(now) {
-  if (!state || !state.countries) return;
+  // ---- advance trails, debris and explosions (all timings are dt-based) ----
+  const dt = Math.min(0.05, Math.max(0, (now - (fxLastT || now)) / 1000)); fxLastT = now;
+  if (dt > 0) {
+    for (const p of trailPuffs) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.r += p.grow * dt; p.vx *= 1 - Math.min(1, dt * 1.4); p.vy *= 1 - Math.min(1, dt * 1.4); }
+    trailPuffs = trailPuffs.filter((p) => p.life > 0);
+    for (const p of fxParticles) {
+      p.life -= dt;
+      const drag = Math.pow(p.drag || 0.97, dt * 60);
+      p.vx *= drag; p.vy = p.vy * drag + p.grav * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+    }
+    fxParticles = fxParticles.filter((p) => p.life > 0);
+  }
+  explosions = explosions.filter((e) => now - e.start < e.dur);
   const sc = Math.max(0.95, Math.min(1.5, Math.min(canvas.width, canvas.height) / 560));
-  moveAnimations.forEach((a) => {
+
+  drawTrailPuffs();
+  drawFxParticles();
+  drawExplosions(now);
+
+  if (!state || !state.countries || !moveAnimations.length) { ctx.globalAlpha = 1; return; }
+
+  moveAnimations.forEach((a, ai) => {
     const from = territoryPos(a.from), to = territoryPos(a.to);
-    const t = Math.min(1, (now - a.start) / a.duration);
-    const ang = Math.atan2(to.y - from.y, to.x - from.x);
-    const dx = Math.cos(ang), dy = Math.sin(ang);
+    const elapsed = now - a.start;
+    const t = Math.min(1, Math.max(0, elapsed / a.duration));
+    const count = a.dotCount;
+    const baseAng = Math.atan2(to.y - from.y, to.x - from.x);
+    const px = -Math.sin(baseAng), py = Math.cos(baseAng);   // perpendicular to flight line
+    const dist = Math.hypot(to.x - from.x, to.y - from.y);
 
-    ctx.save();                                              // flight path
-    ctx.setLineDash([6, 9]); ctx.lineDashOffset = -now / 40;
-    ctx.lineWidth = 1.5; ctx.strokeStyle = a.color; ctx.globalAlpha = 0.22;
-    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
-    ctx.restore();
-
-    if (t < 0.12) {                                           // launch flash
-      ctx.save(); ctx.globalAlpha = 1 - t / 0.12;
-      const gg = ctx.createRadialGradient(from.x, from.y, 0, from.x, from.y, 34 * sc);
-      gg.addColorStop(0, "rgba(255,240,180,0.9)"); gg.addColorStop(1, "rgba(255,140,40,0)");
-      ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(from.x, from.y, 34 * sc, 0, 6.283); ctx.fill(); ctx.restore();
-    }
-    for (let i = 0; i < a.dotCount; i++) {
-      const dt = t - i * 0.05;
-      if (dt < 0 || dt > 1) continue;
-      const off = (i - (a.dotCount - 1) / 2) * 9 * sc;       // fan the salvo out
-      const px = from.x + (to.x - from.x) * dt - dy * off;
-      const py = from.y + (to.y - from.y) * dt + dx * off;
-      for (let k = 7; k >= 1; k--) {                         // smoke trail
-        ctx.beginPath();
-        ctx.arc(px - dx * k * 8 * sc, py - dy * k * 8 * sc, (2 + k * 0.55) * sc, 0, Math.PI * 2);
-        ctx.fillStyle = k < 5 ? a.color : "rgb(215,222,235)";
-        ctx.globalAlpha = 0.28 * (1 - k / 8);
-        ctx.fill();
+    // launch plume + pad flash (once per salvo)
+    if (!a.launched) {
+      a.launched = true;
+      for (let k = 0; k < 9; k++) {
+        const ang = Math.random() * 6.283, sp = (12 + Math.random() * 42) * sc;
+        trailPuffs.push({ x: from.x + Math.cos(ang) * 8 * sc, y: from.y + Math.sin(ang) * 8 * sc,
+          vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 10 * sc, r: (4 + Math.random() * 5) * sc,
+          grow: (22 + Math.random() * 16) * sc, life: 0.55 + Math.random() * 0.4, maxLife: 0.95, tone: 205 + Math.random() * 35, alpha: 0.5 });
       }
-      ctx.globalAlpha = 1;
-      drawMissile(px, py, ang, a.color, sc);
+      for (let k = 0; k < 8; k++) {
+        const ang = baseAng + Math.PI + (Math.random() - 0.5) * 2.4, sp = (60 + Math.random() * 150) * sc;
+        fxParticles.push({ x: from.x, y: from.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, grav: 90 * sc, drag: 0.95,
+          life: 0.25 + Math.random() * 0.3, maxLife: 0.55, size: (1.4 + Math.random() * 2) * sc,
+          color: Math.random() > 0.4 ? "#ffd36a" : a.color, kind: "ember" });
+      }
+      fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
     }
 
-    if (t > 0.86) {                                           // impact burst
-      const r = (t - 0.86) / 0.14;
+    for (let i = 0; i < count; i++) {
+      // stagger launches slightly so the salvo streams out instead of moving as one block
+      const delay = count > 1 ? (i / (count - 1)) * Math.min(0.16, 0.03 * count) : 0;
+      const tau = (t - delay) / (1 - delay);
+      if (tau <= 0 || tau >= 1) continue;
+
+      // curved ground track (quadratic bezier) + pseudo-3D altitude lift
+      const fan = i - (count - 1) / 2;
+      const lane = fan * (dist * 0.028 + 9 * sc);
+      const wob = Math.sin(a.seed * 6.283 + i * 1.9 + ai) * 12 * sc;
+      const midx = (from.x + to.x) / 2, midy = (from.y + to.y) / 2;
+      const ctrlX = midx + px * (lane * 2.5 + wob);
+      const ctrlY = midy + py * (lane * 2.5 + wob);
+      const om = 1 - tau;
+      const bx = om * om * from.x + 2 * om * tau * ctrlX + tau * tau * to.x;
+      const by = om * om * from.y + 2 * om * tau * ctrlY + tau * tau * to.y;
+      const dx = 2 * om * (ctrlX - from.x) + 2 * tau * (to.x - ctrlX);
+      const dy = 2 * om * (ctrlY - from.y) + 2 * tau * (to.y - ctrlY);
+      const hArc = (26 + Math.abs(fan) * 7 + (i % 2) * 8) * sc;
+      const lift = Math.sin(Math.PI * tau) * hArc;
+      const dlift = Math.cos(Math.PI * tau) * Math.PI * hArc;
+      const ang = Math.atan2(dy - dlift, dx || 0.001);       // nose pitches up at launch, dives at the target
+      const kind = (i === 0 && count >= 4) ? "heavy" : (i % 2 === 1 ? "cruise" : "rocket");
+      const baseLen = (kind === "heavy" ? 58 : kind === "cruise" ? 50 : 44) * sc;
+      const len = baseLen * (1 + 0.3 * Math.sin(Math.PI * tau));   // grows as it climbs (closer to the viewer)
+      const sx = bx, sy = by - lift;
+
+      // ground shadow directly below the missile
       ctx.save();
-      ctx.globalAlpha = 1 - r;
-      ctx.lineWidth = 4 * (1 - r) + 1; ctx.strokeStyle = a.color;
-      ctx.shadowColor = "#ffb43a"; ctx.shadowBlur = 20;
-      ctx.beginPath(); ctx.arc(to.x, to.y, (10 + r * 42) * sc, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = "rgba(255,200,90,0.5)";
-      ctx.beginPath(); ctx.arc(to.x, to.y, (6 + r * 18) * sc, 0, Math.PI * 2); ctx.fill();
+      ctx.translate(bx, by + 5 * sc); ctx.rotate(ang);
+      ctx.fillStyle = `rgba(0,0,0,${0.34 * (1 - 0.62 * Math.sin(Math.PI * tau))})`;
+      ctx.beginPath(); ctx.ellipse(0, 0, len * 0.46, 5.5 * sc, 0, 0, 6.283); ctx.fill();
       ctx.restore();
+
+      // exhaust smoke + embers emitted from the tail
+      a.emitAcc[i] += dt;
+      const tailX = sx - Math.cos(ang) * len * 0.44, tailY = sy - Math.sin(ang) * len * 0.44;
+      while (a.emitAcc[i] > 0.03) {
+        a.emitAcc[i] -= 0.03;
+        a.trailN[i]++;
+        const jx = (Math.random() - 0.5) * 6 * sc, jy = (Math.random() - 0.5) * 6 * sc;
+        trailPuffs.push({ x: tailX + jx, y: tailY + jy,
+          vx: -Math.cos(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc, vy: -Math.sin(ang) * 16 * sc + (Math.random() - 0.5) * 16 * sc - 6 * sc,
+          r: (2.6 + Math.random() * 2.6) * sc, grow: (20 + Math.random() * 16) * sc,
+          life: 0.5 + Math.random() * 0.35, maxLife: 0.85, tone: 214 + Math.random() * 28, alpha: 0.44 });
+        if (a.trailN[i] % 3 === 0) {
+          const ea = ang + Math.PI + (Math.random() - 0.5) * 0.9;
+          fxParticles.push({ x: tailX, y: tailY, vx: Math.cos(ea) * (40 + Math.random() * 70) * sc, vy: Math.sin(ea) * (40 + Math.random() * 70) * sc,
+            grav: 24 * sc, drag: 0.94, life: 0.2 + Math.random() * 0.28, maxLife: 0.48, size: (1.3 + Math.random() * 1.8) * sc,
+            color: a.trailN[i] % 2 ? "#ffb347" : "#fff0b8", kind: "ember" });
+        }
+        if (a.trailN[i] % 7 === 0) {
+          fxParticles.push({ x: tailX + jx, y: tailY + jy, vx: (Math.random() - 0.5) * 26 * sc, vy: (Math.random() - 0.5) * 26 * sc,
+            grav: 16 * sc, drag: 0.93, life: 0.3 + Math.random() * 0.22, maxLife: 0.52, size: (1.6 + Math.random() * 1.6) * sc,
+            color: a.color, kind: "ember" });
+        }
+      }
+      fxCap(trailPuffs, 340); fxCap(fxParticles, 560);
+
+      drawMissileSprite(ctx, sx, sy, ang, a.color, len, kind, now, i);
+    }
+
+    if (t >= 1 && !a.impacted) {
+      a.impacted = true;
+      spawnImpactFx(a, to, sc, now);
     }
   });
   ctx.globalAlpha = 1;
@@ -1352,7 +1651,8 @@ window.addEventListener("resize", resizeCanvas);
 // Position of a territory in actual canvas pixels, from its percentage x/y.
 function territoryPos(id) {
   const c = state.countries[id];
-  return { x: (c.x / 100) * canvas.width, y: (c.y / 100) * canvas.height };
+  const m = mapInsets();
+  return { x: m.x + (c.x / 100) * m.w, y: m.y + (c.y / 100) * m.h };
 }
 
 // Marker radius scales gently with troop count so bigger armies stand out.
@@ -1377,30 +1677,79 @@ function nearestTerritory(px, py) {
 
 
 // ================= GRAPHICS =================
-function shade(color, amt) { // amt: -1 (black) .. 0 .. +1 (white)
-  ctx.fillStyle = color;
-  const c = ctx.fillStyle;
-  let r, g, b;
-  if (c[0] === "#") { r = parseInt(c.slice(1,3),16); g = parseInt(c.slice(3,5),16); b = parseInt(c.slice(5,7),16); }
-  else { const m = c.match(/[\d.]+/g).map(Number); r = m[0]; g = m[1]; b = m[2]; }
+// ---- pure colour helpers (no canvas side effects) ----
+function parseColor(color) {
+  if (color[0] === "#") {
+    let h = color.slice(1);
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  const m = color.match(/[\d.]+/g) || [255, 255, 255];
+  return [+m[0], +m[1], +m[2]];
+}
+function tint(color, amt) { // amt: -1 (black) .. 0 .. +1 (white)
+  const [r, g, b] = parseColor(color);
   const t = amt < 0 ? 0 : 255, k = Math.abs(amt);
   return `rgb(${Math.round((t-r)*k+r)},${Math.round((t-g)*k+g)},${Math.round((t-b)*k+b)})`;
 }
+function shade(color, amt) { return tint(color, amt); }
+function withAlpha(color, alpha) {
+  const [r, g, b] = parseColor(color);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+function mixColor(a, b, k) {
+  const A = parseColor(a), B = parseColor(b);
+  return `rgb(${Math.round(A[0]+(B[0]-A[0])*k)},${Math.round(A[1]+(B[1]-A[1])*k)},${Math.round(A[2]+(B[2]-A[2])*k)})`;
+}
+function hash01(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
 
 function drawOcean() {
-  const w = canvas.width, h = canvas.height;
-  const g = ctx.createRadialGradient(w/2, h/2, Math.min(w,h)*0.1, w/2, h/2, Math.max(w,h)*0.8);
-  g.addColorStop(0, MAPS[selectedMap].bg0);
-  g.addColorStop(1, MAPS[selectedMap].bg1);
+  const w = canvas.width, h = canvas.height, T = MAPS[selectedMap];
+  const now = performance.now() / 1000;
+  const g = ctx.createRadialGradient(w/2, h*0.45, Math.min(w,h)*0.05, w/2, h/2, Math.max(w,h)*0.82);
+  g.addColorStop(0, T.bg0);
+  g.addColorStop(0.58, T.bg1);
+  g.addColorStop(1, T.deep || "#01030a");
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
+
+  // drifting energy currents + sonar rings under the floating map
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (let i = 0; i < 3; i++) {
+    const px = w * (0.5 + 0.36 * Math.cos(now * 0.11 + i * 2.1));
+    const py = h * (0.5 + 0.32 * Math.sin(now * 0.09 + i * 1.7));
+    const R = Math.max(w, h) * (0.3 + 0.06 * Math.sin(now * 0.2 + i));
+    const rg = ctx.createRadialGradient(px, py, 0, px, py, R);
+    rg.addColorStop(0, withAlpha(T.glow, 0.14));
+    rg.addColorStop(0.5, withAlpha(T.glow, 0.05));
+    rg.addColorStop(1, withAlpha(T.glow, 0));
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, w, h);
+  }
+  const maxR = Math.hypot(w, h) * 0.62;
+  for (let i = 0; i < 4; i++) {
+    const rr = ((now * 24 + i * maxR / 4) % maxR);
+    ctx.strokeStyle = withAlpha(T.glow, 0.12 * (1 - rr / maxR));
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(w * 0.5, h * 0.5, rr, 0, 6.283); ctx.stroke();
+  }
+  ctx.restore();
+
   // faint chart grid
-  ctx.strokeStyle = "rgba(140,190,255,0.05)";
+  ctx.strokeStyle = withAlpha(T.glow, 0.055);
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let x = 0; x < w; x += 48) { ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, h); }
   for (let y = 0; y < h; y += 48) { ctx.moveTo(0, y + .5); ctx.lineTo(w, y + .5); }
   ctx.stroke();
+
+  // themed ambient particles + dark vignette so the raised map pops
+  drawParticles();
+  const vg = ctx.createRadialGradient(w/2, h/2, Math.min(w,h)*0.4, w/2, h/2, Math.max(w,h)*0.8);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, "rgba(0,0,0,0.55)");
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, w, h);
 }
 
 const patCache = {};
@@ -1420,6 +1769,11 @@ function getPattern(key) {
     g.moveTo(0,24); g.lineTo(24,0); g.moveTo(-12,24); g.lineTo(12,0); g.moveTo(12,24); g.lineTo(36,0); g.stroke();
   } else if (T.pattern === "grid") {
     g.lineWidth = 1; g.beginPath(); g.moveTo(.5,0); g.lineTo(.5,24); g.moveTo(0,.5); g.lineTo(24,.5); g.stroke();
+  } else if (T.pattern === "contour") {
+    g.lineWidth = 1; g.beginPath();
+    g.moveTo(0,6); g.quadraticCurveTo(6,2,12,6); g.quadraticCurveTo(18,10,24,6);
+    g.moveTo(0,16); g.quadraticCurveTo(6,12,12,16); g.quadraticCurveTo(18,20,24,16);
+    g.stroke();
   }
   return (patCache[key] = ctx.createPattern(c, "repeat"));
 }
@@ -1449,112 +1803,385 @@ function playerBorder(id) {
   return BORDER_PAL[(i < 0 ? 0 : i) % BORDER_PAL.length];
 }
 
-function drawCells(voronoi, total, validTargets) {
-  const polys = [];
-  ctx.lineJoin = "round";
+// ================= 3D FLOATING-TILE TERRAIN =================
+// Each Voronoi cell becomes a raised slab: a lit, bevelled top surface with
+// themed scenery, extruded side walls and a glowing chasm halo underneath.
+// The static part is rendered once into an offscreen layer and reused until
+// ownership / map / size changes; shadows, pulse and labels stay live.
+function tracePath(g, pts) {
+  g.beginPath();
+  for (let i = 0; i < pts.length; i++) { const p = pts[i]; if (i === 0) g.moveTo(p[0], p[1]); else g.lineTo(p[0], p[1]); }
+  g.closePath();
+}
+function seededRand(seed) {
+  let s = (Math.floor(Math.abs(seed)) * 7919 + 104729) % 2147483647;
+  return () => { s = (s * 48271) % 2147483647; return s / 2147483647; };
+}
 
-  // pass 1: territory fills with depth (radial light + inner shadow + rim light)
+let geomCache = { key: "", cells: null };
+function getGeom() {
+  const total = state.countries.length;
+  const T = MAPS[selectedMap];
+  const key = [canvas.width, canvas.height, selectedMap, total, state.countries[0].x, state.countries[0].y, state.countries[total - 1].x, state.countries[total - 1].y].join("x");
+  if (geomCache.key === key && geomCache.cells) return geomCache.cells;
+  let voronoi = null;
+  try { voronoi = buildVoronoi(); } catch (e) { voronoi = null; }
+  if (!voronoi) { geomCache = { key, cells: null }; return null; }
+  const cells = [];
   for (let id = 0; id < total; id++) {
-    const poly = voronoi.cellPolygon(id);
-    polys[id] = poly;
-    if (!poly) continue;
-    const owner = state.owners[id] ? state.players[state.owners[id]] : null;
-    const T = MAPS[selectedMap];
-    const base = owner ? owner.color : T.neutral;
+    let poly = null;
+    try { poly = voronoi.cellPolygon(id); } catch (e) { poly = null; }
+    if (!poly || poly.length < 3) { cells[id] = null; continue; }
+    // unique vertices (cellPolygon repeats the first point at the end)
+    const verts = [];
+    for (let i = 0; i < poly.length; i++) {
+      const px = poly[i][0], py = poly[i][1];
+      if (verts.length) { const l = verts[verts.length - 1]; if (Math.abs(px - l[0]) < 0.01 && Math.abs(py - l[1]) < 0.01) continue; }
+      verts.push([px, py]);
+    }
+    if (verts.length > 2) { const f = verts[0], l = verts[verts.length - 1]; if (Math.abs(f[0] - l[0]) < 0.01 && Math.abs(f[1] - l[1]) < 0.01) verts.pop(); }
+    if (verts.length < 3) { cells[id] = null; continue; }
     const { x, y } = territoryPos(id);
-    let rad = 0;
-    poly.forEach(([px, py]) => { rad = Math.max(rad, Math.hypot(px - x, py - y)); });
+    let rad = 0, avg = 0;
+    verts.forEach(([px, py]) => { const d = Math.hypot(px - x, py - y); rad = Math.max(rad, d); avg += d; });
+    avg /= verts.length;
+    // pull each tile in toward its centre to open up a chasm between plates
+    const gapPx = (T.gap || 5) * (0.62 + 0.42 * Math.min(1, canvas.width / 1000));
+    const s = Math.max(0.55, Math.min(0.97, 1 - gapPx / Math.max(avg, 1)));
+    const top = verts.map(([px, py]) => [x + (px - x) * s, y + (py - y) * s]);
+    let area = 0;
+    for (let i = 0; i < top.length; i++) { const a = top[i], b = top[(i + 1) % top.length]; area += a[0] * b[1] - b[0] * a[1]; }
+    const dScale = 0.68 + 0.44 * Math.min(1, canvas.width / 1000);
+    cells[id] = {
+      id, top, cx: x, cy: y, rad,
+      seed: hash01(id * 3.73 + 11.3),
+      depth: (T.depth || 18) * dScale * (0.74 + hash01(id * 9.17 + 4.1) * 0.52),
+      ccw: area > 0
+    };
+  }
+  geomCache = { key, cells };
+  return cells;
+}
 
-    const grad = ctx.createRadialGradient(x, y - rad*0.25, 0, x, y, Math.max(rad, 1));
-    grad.addColorStop(0, shade(base, owner ? 0.14 : 0.08));
-    grad.addColorStop(0.65, shade(base, owner ? 0.0 : -0.1));
-    grad.addColorStop(1, shade(base, -0.16));
-    tracePoly(poly);
-    ctx.fillStyle = grad;
-    ctx.fill();
+let terrainCanvas = null, terrainKey = "";
+function terrainSignature() {
+  const players = state.players ? Object.keys(state.players).sort().map((k) => k + ":" + state.players[k].color).join(",") : "";
+  const owners = Object.keys(state.owners).map((k) => state.owners[k] || "-").join(",");
+  return [canvas.width, canvas.height, selectedMap, state.mode, state.teamSize || "", players, owners].join("|");
+}
+// The cached layer is rendered at 2x so zoomed views stay crisp.
+function terrainScaleNow() { return canvas.width < 640 ? 2.25 : 1.9; }
+function ensureTerrain(cells) {
+  const sig = terrainSignature();
+  if (terrainCanvas && sig === terrainKey) return terrainCanvas;
+  const TS = terrainScaleNow();
+  if (!terrainCanvas) terrainCanvas = document.createElement("canvas");
+  const tw = Math.round(canvas.width * TS), th = Math.round(canvas.height * TS);
+  if (terrainCanvas.width !== tw) terrainCanvas.width = tw;
+  if (terrainCanvas.height !== th) terrainCanvas.height = th;
+  renderTerrain(terrainCanvas.getContext("2d"), cells, state, MAPS[selectedMap], TS);
+  terrainKey = sig;
+  return terrainCanvas;
+}
 
-    ctx.save();
-    tracePoly(poly);
-    ctx.clip();
-    const pat = getPattern(selectedMap);
-    if (pat && !owner) { ctx.globalAlpha = 0.5; ctx.fillStyle = pat; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.globalAlpha = 1; }
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = "rgba(0,0,0,0.14)";   // inner shadow toward the edges
-    ctx.stroke();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = owner ? shade(base, 0.55) : T.rim; // rim light
-    ctx.globalAlpha = 0.25;
-    ctx.stroke();
+// Themed scenery drawn on top of neutral tiles (and ghosted on owned ones)
+function drawCellDecor(g, c, owner, T) {
+  const kind = T.deco; if (!kind) return;
+  const rnd = seededRand(c.id * 131 + 7);
+  const R = c.rad, cx = c.cx, cy = c.cy;
+  g.save(); tracePath(g, c.top); g.clip();
+  g.globalAlpha = owner ? 0.17 : 0.62;
+  g.lineJoin = "round"; g.lineCap = "round";
+  if (kind === "peaks") {
+    for (let k = 0; k < 3; k++) {
+      const ang = rnd() * 6.283, rr = R * (0.28 + rnd() * 0.42);
+      const px = cx + Math.cos(ang) * rr, py = cy + Math.sin(ang) * rr;
+      const h = R * (0.34 + rnd() * 0.26), w = h * (0.95 + rnd() * 0.3);
+      g.fillStyle = "#56698a";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w, py + h * 0.35); g.lineTo(px + w * 0.15, py + h * 0.35); g.closePath(); g.fill();
+      g.fillStyle = "#e8f1ff";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px - w, py + h * 0.35); g.lineTo(px - w * 0.1, py + h * 0.35); g.closePath(); g.fill();
+      g.fillStyle = "#ffffff";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w * 0.36, py - h * 0.32); g.lineTo(px + w * 0.1, py - h * 0.36); g.lineTo(px, py - h * 0.24); g.lineTo(px - w * 0.1, py - h * 0.36); g.lineTo(px - w * 0.36, py - h * 0.32); g.closePath(); g.fill();
+    }
+  } else if (kind === "dunes") {
+    for (let k = 0; k < 2; k++) {
+      const ang = rnd() * 6.283, rr = R * (0.28 + rnd() * 0.42);
+      const px = cx + Math.cos(ang) * rr, py = cy + Math.sin(ang) * rr;
+      const h = R * (0.36 + rnd() * 0.22), w = h * (1.15 + rnd() * 0.25);
+      g.fillStyle = "#7c5526";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w, py + h * 0.3); g.lineTo(px + w * 0.05, py + h * 0.3); g.closePath(); g.fill();
+      g.fillStyle = "#ffe2a8";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px - w, py + h * 0.3); g.lineTo(px - w * 0.05, py + h * 0.3); g.closePath(); g.fill();
+    }
+    g.strokeStyle = "rgba(255,236,196,0.7)"; g.lineWidth = Math.max(1.2, R * 0.028);
+    for (let k = 0; k < 3; k++) {
+      const y0 = cy + (rnd() - 0.5) * 1.3 * R;
+      g.beginPath(); g.moveTo(cx - R, y0);
+      g.quadraticCurveTo(cx - R * 0.3, y0 - R * 0.22, cx, y0);
+      g.quadraticCurveTo(cx + R * 0.3, y0 + R * 0.22, cx + R, y0 - R * 0.06); g.stroke();
+    }
+  } else if (kind === "ice") {
+    for (let k = 0; k < 4; k++) {
+      const ang = rnd() * 6.283, rr = R * (0.2 + rnd() * 0.52);
+      const px = cx + Math.cos(ang) * rr, py = cy + Math.sin(ang) * rr;
+      const h = R * (0.34 + rnd() * 0.32), w = h * 0.5;
+      g.fillStyle = "#bfe8ff";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w, py + h * 0.3); g.lineTo(px - w, py + h * 0.3); g.closePath(); g.fill();
+      g.fillStyle = "#ffffff";
+      g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w * 0.32, py + h * 0.3); g.lineTo(px - w * 0.25, py + h * 0.3); g.lineTo(px + w * 0.08, py); g.closePath(); g.fill();
+      g.strokeStyle = "rgba(40,110,160,0.8)"; g.lineWidth = 1; g.beginPath(); g.moveTo(px, py - h); g.lineTo(px + w, py + h * 0.3); g.stroke();
+    }
+    g.fillStyle = "#ffffff";
+    for (let k = 0; k < 5; k++) { g.beginPath(); g.arc(cx + (rnd() - 0.5) * 1.6 * R, cy + (rnd() - 0.5) * 1.6 * R, 1.2 + rnd() * 1.6, 0, 6.283); g.fill(); }
+  } else if (kind === "lava") {
+    for (let k = 0; k < 2; k++) {
+      let px = cx + (rnd() - 0.5) * 1.2 * R, py = cy + (rnd() - 0.5) * 1.2 * R;
+      g.beginPath(); g.moveTo(px, py);
+      for (let s = 0; s < 4; s++) { px += (rnd() - 0.5) * R * 0.62; py += (rnd() - 0.5) * R * 0.62; g.lineTo(px, py); }
+      g.strokeStyle = "#ff7a26"; g.lineWidth = Math.max(2, R * 0.07); g.shadowColor = "#ff5a14"; g.shadowBlur = 10; g.stroke();
+      g.shadowBlur = 0; g.strokeStyle = "#ffe6a8"; g.lineWidth = Math.max(1, R * 0.028); g.stroke();
+    }
+    for (let k = 0; k < 2; k++) {
+      const ang = rnd() * 6.283, rr = R * (0.28 + rnd() * 0.4);
+      const px = cx + Math.cos(ang) * rr, py = cy + Math.sin(ang) * rr;
+      const h = R * (0.3 + rnd() * 0.2), w = h * 0.9;
+      g.fillStyle = "#2c1b19";
+      g.beginPath(); g.moveTo(px - w, py + h * 0.3); g.lineTo(px - w * 0.22, py - h); g.lineTo(px + w * 0.22, py - h); g.lineTo(px + w, py + h * 0.3); g.closePath(); g.fill();
+      g.fillStyle = "#ff8a2a";
+      g.beginPath(); g.moveTo(px - w * 0.22, py - h); g.lineTo(px, py - h * 0.45); g.lineTo(px + w * 0.22, py - h); g.closePath(); g.fill();
+    }
+  } else if (kind === "circuit") {
+    g.strokeStyle = "#35f2ff"; g.fillStyle = "#8ff8ff"; g.lineWidth = Math.max(1.1, R * 0.035);
+    for (let k = 0; k < 3; k++) {
+      let px = cx + (rnd() - 0.5) * 1.3 * R, py = cy + (rnd() - 0.5) * 1.3 * R;
+      g.beginPath(); g.moveTo(px, py);
+      for (let s = 0; s < 3; s++) {
+        const len = R * (0.22 + rnd() * 0.3);
+        if (s % 2 === 0) px += len * (rnd() > 0.5 ? 1 : -1); else py += len * (rnd() > 0.5 ? 1 : -1);
+        g.lineTo(px, py);
+      }
+      g.stroke();
+      g.beginPath(); g.arc(px, py, Math.max(2, R * 0.06), 0, 6.283); g.fill();
+    }
+  }
+  g.restore();
+}
+
+// Extruded cliff face of a tile: coloured stone lit from the top-left, darker
+// toward the base, with a sea-glow rim along the bottom lip.
+function drawCellWalls(g, c, st, T) {
+  const owner = st.owners[c.id] ? st.players[st.owners[c.id]] : null;
+  const base = owner ? owner.color : T.neutral;
+  const pts = c.top, n = pts.length, depth = c.depth;
+  const wallTop = tint(base, owner ? 0.02 : -0.06);
+  const wallMid = tint(base, -0.3);
+  const wallBot = tint(base, -0.66);
+  const wg = g.createLinearGradient(0, c.cy - c.rad * 0.5, 0, c.cy + c.rad + depth);
+  wg.addColorStop(0, wallTop);
+  wg.addColorStop(0.5, wallMid);
+  wg.addColorStop(1, wallBot);
+  const LX = -0.6, LY = -0.8;                            // light comes from the top-left
+  const faces = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const ex = b[0] - a[0], ey = b[1] - a[1], el = Math.hypot(ex, ey) || 1;
+    let nx = ey / el, ny = -ex / el;
+    if (!c.ccw) { nx = -nx; ny = -ny; }
+    faces.push({ a, b, lit: 0.5 + 0.5 * (nx * LX + ny * LY) });
+  }
+  faces.sort((p, q) => p.lit - q.lit);
+  for (const f of faces) {
+    const { a, b, lit } = f;
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.lineTo(b[0], b[1] + depth); g.lineTo(a[0], a[1] + depth); g.closePath();
+    g.fillStyle = wg; g.fill();
+    g.fillStyle = lit < 0.5 ? `rgba(4,6,12,${(0.5 - lit) * 0.95})` : `rgba(255,244,220,${(lit - 0.5) * 0.42})`;
+    g.fill();
+  }
+  // glowing bottom lip where the slab meets the luminous sea
+  g.save();
+  g.globalCompositeOperation = "lighter";
+  g.lineWidth = 2.2; g.lineJoin = "round";
+  for (const f of faces) {
+    if (f.lit < 0.32) continue;
+    g.strokeStyle = withAlpha(T.glow, 0.28 + f.lit * 0.34);
+    g.beginPath(); g.moveTo(f.a[0], f.a[1] + depth); g.lineTo(f.b[0], f.b[1] + depth); g.stroke();
+  }
+  g.restore();
+  // bright lip where the top surface meets the wall
+  g.strokeStyle = tint(base, owner ? 0.46 : 0.34);
+  g.lineWidth = 1.3; g.globalAlpha = 0.6;
+  tracePath(g, pts); g.stroke();
+  g.globalAlpha = 1;
+}
+
+function drawCellTop(g, c, st, T) {
+  const owner = st.players && st.owners[c.id] ? st.players[st.owners[c.id]] : null;
+  const base = owner ? owner.color : T.neutral;
+  const pts = c.top, cx = c.cx, cy = c.cy, rad = c.rad;
+  // diagonal base light: top-left lit, bottom-right shadowed
+  const grad = g.createLinearGradient(cx - rad * 0.85, cy - rad * 0.85, cx + rad * 0.85, cy + rad * 0.85);
+  grad.addColorStop(0, tint(base, owner ? 0.24 : 0.2));
+  grad.addColorStop(0.5, base);
+  grad.addColorStop(1, tint(base, -0.32));
+  tracePath(g, pts); g.fillStyle = grad; g.fill();
+
+  g.save(); tracePath(g, pts); g.clip();
+  // soft highlight bloom on the lit corner
+  const hl = g.createRadialGradient(cx - rad * 0.34, cy - rad * 0.4, 0, cx - rad * 0.2, cy - rad * 0.25, rad * 1.1);
+  hl.addColorStop(0, owner ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.24)");
+  hl.addColorStop(0.55, "rgba(255,255,255,0.05)");
+  hl.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = hl; g.fillRect(cx - rad * 1.7, cy - rad * 1.7, rad * 3.4, rad * 3.4);
+  // ambient shade pooling on the far corner
+  const sh = g.createRadialGradient(cx + rad * 0.5, cy + rad * 0.55, 0, cx + rad * 0.5, cy + rad * 0.55, rad * 1.05);
+  sh.addColorStop(0, "rgba(0,0,0,0.32)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = sh; g.fillRect(cx - rad * 1.7, cy - rad * 1.7, rad * 3.4, rad * 3.4);
+  // terrain texture
+  const pat = getPattern(selectedMap);
+  if (pat) {
+    g.globalAlpha = owner ? 0.2 : 0.55;
+    g.fillStyle = pat;
+    g.fillRect(cx - rad * 1.8, cy - rad * 1.8, rad * 3.6, rad * 3.6);
+    g.globalAlpha = 1;
+  }
+  // themed scenery (strongest on neutral wilderness tiles)
+  drawCellDecor(g, c, owner, T);
+  // inner bevel: bright top-left rim fading into a dark bottom-right rim
+  const bevHi = g.createLinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
+  bevHi.addColorStop(0, "rgba(255,255,255,0.8)"); bevHi.addColorStop(0.5, "rgba(255,255,255,0.1)"); bevHi.addColorStop(1, "rgba(255,255,255,0)");
+  tracePath(g, pts); g.lineWidth = 4; g.strokeStyle = bevHi; g.stroke();
+  const bevLo = g.createLinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
+  bevLo.addColorStop(0, "rgba(0,0,0,0)"); bevLo.addColorStop(0.45, "rgba(0,0,0,0.08)"); bevLo.addColorStop(1, "rgba(0,0,0,0.55)");
+  tracePath(g, pts); g.lineWidth = 5; g.strokeStyle = bevLo; g.stroke();
+  g.restore();
+
+  // crisp contour
+  tracePath(g, pts);
+  g.lineWidth = 2.3; g.strokeStyle = T.border; g.stroke();
+  // glossy rim light on the lit (top-left) edges
+  const rim = g.createLinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
+  rim.addColorStop(0, "rgba(255,255,255,0.8)"); rim.addColorStop(0.42, "rgba(255,255,255,0.14)"); rim.addColorStop(1, "rgba(255,255,255,0)");
+  tracePath(g, pts); g.lineWidth = 1.4; g.strokeStyle = rim; g.stroke();
+
+  // Team Up: coloured inner border showing WHO owns each state
+  if (st.mode === "teams" && st.owners[c.id]) {
+    const bc = playerBorder(st.owners[c.id]);
+    if (bc) {
+      g.save(); tracePath(g, pts); g.clip();
+      g.lineWidth = 7; g.strokeStyle = bc; g.globalAlpha = 0.92; tracePath(g, pts); g.stroke();
+      g.restore();
+    }
+  }
+}
+
+function renderTerrain(g, cells, st, T, S) {
+  S = S || 1;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, g.canvas.width, g.canvas.height);
+  g.setTransform(S, 0, 0, S, 0, 0);
+  g.lineJoin = "round"; g.lineCap = "round";
+  const list = cells.filter(Boolean);
+  if (!list.length) return;
+
+  // bounds of the floating landmass (used for the light pool beneath it)
+  let minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const c of list) for (const p of c.top) {
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+  }
+  const bx = (minX + maxX) / 2, by = (minY + maxY) / 2;
+  const brx = (maxX - minX) / 2 + 88, bry = (maxY - minY) / 2 + 74;
+
+  // 0) luminous pool under the island
+  g.save();
+  g.translate(bx, by); g.scale(1, bry / brx);
+  const pool = g.createRadialGradient(0, 0, brx * 0.3, 0, 0, brx * 1.14);
+  pool.addColorStop(0, withAlpha(T.glow, 0.42));
+  pool.addColorStop(0.52, withAlpha(T.glow, 0.18));
+  pool.addColorStop(1, withAlpha(T.glow, 0));
+  g.fillStyle = pool; g.beginPath(); g.arc(0, 0, brx * 1.14, 0, 6.283); g.fill();
+  g.restore();
+
+  // 1) deep soft drop shadow beneath the plates (floating above the sea)
+  g.save();
+  g.shadowColor = "rgba(0,0,0,0.92)"; g.shadowBlur = 24 * S; g.shadowOffsetY = 18 * S;
+  g.fillStyle = "rgba(2,4,9,0.94)";
+  for (const c of list) { tracePath(g, c.top.map(([x, y]) => [x, y + c.depth * 0.62])); g.fill(); }
+  g.restore();
+
+  // 2) coloured halo bleeding out from under the plates into the chasm
+  g.save();
+  for (let pass = 0; pass < 2; pass++) {
+    g.shadowColor = T.glow; g.shadowBlur = (pass ? 12 : 32) * S;
+    g.fillStyle = "rgba(3,6,11,0.95)";
+    for (const c of list) { tracePath(g, c.top); g.fill(); }
+  }
+  g.restore();
+
+  // 3) side walls, back rows first so front rows overlap them
+  const sorted = list.slice().sort((a, b) => (a.cy + a.depth * 0.5) - (b.cy + b.depth * 0.5));
+  for (const c of sorted) drawCellWalls(g, c, st, T);
+
+  // 4) top faces with lighting, texture, scenery and bevels
+  for (const c of list) drawCellTop(g, c, st, T);
+}
+
+// Live pass drawn over the cached terrain: sheen, selection, alerts, captures, labels
+function drawCellFx(cells, total, validTargets) {
+  ctx.lineJoin = "round";
+  const now = performance.now();
+
+  // travelling sheen sweeping across the raised tiles
+  const cyc = (now / 1400) % 9;
+  if (cyc < 3.2) {
+    const k = cyc / 3.2, bandX = -canvas.width * 0.35 + k * canvas.width * 1.7;
+    const sg = ctx.createLinearGradient(bandX - 130, 0, bandX + 130, canvas.height * 0.4);
+    sg.addColorStop(0, "rgba(255,255,255,0)"); sg.addColorStop(0.5, "rgba(255,255,255,0.11)"); sg.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.fillStyle = sg;
+    for (const c of cells) { if (!c) continue; tracePoly(c.top); ctx.fill(); }
     ctx.restore();
   }
 
-  // pass 2: crisp dark borders so every cell reads clearly
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = MAPS[selectedMap].border;
-  for (let id = 0; id < total; id++) {
-    if (!polys[id]) continue;
-    tracePoly(polys[id]);
-    ctx.stroke();
-  }
-
-  // pass 2b (Team Up only): coloured inner border showing WHO owns each state
-  if (state.mode === "teams") {
-    for (let id = 0; id < total; id++) {
-      const bc = polys[id] && state.owners[id] ? playerBorder(state.owners[id]) : null;
-      if (!bc) continue;
-      ctx.save();
-      tracePoly(polys[id]);
-      ctx.clip();
-      ctx.lineWidth = 8;
-      ctx.strokeStyle = bc;
-      ctx.globalAlpha = 0.95;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
-  // pass 3: targets + selection (drawn above neighbours' borders)
-  const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 260);
+  // pass 3: targets + selection (drawn above neighbours)
+  const pulse = 0.5 + 0.5 * Math.sin(now / 260);
   if (selected !== null) {
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "rgba(242,201,107,0.22)";
-    validTargets.forEach((id) => { if (polys[id]) { tracePoly(polys[id]); ctx.stroke(); } });
-    if (polys[selected]) {
+    ctx.save();
+    ctx.lineWidth = 1.6; ctx.strokeStyle = "rgba(242,201,107,0.3)";
+    ctx.setLineDash([5, 5]); ctx.lineDashOffset = -now / 90;
+    validTargets.forEach((id) => { const c = cells[id]; if (c) { tracePoly(c.top); ctx.stroke(); } });
+    ctx.restore();
+    const sc = cells[selected];
+    if (sc) {
       ctx.save();
-      tracePoly(polys[selected]);
-      ctx.fillStyle = `rgba(255,255,255,${0.10 + pulse * 0.10})`;
-      ctx.fill();
-      ctx.shadowColor = "#f2c96b";
-      ctx.shadowBlur = 10 + pulse * 18;
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = "#fff6d8";
-      ctx.stroke();
+      ctx.shadowColor = "#f2c96b"; ctx.shadowBlur = 18 + pulse * 22;
+      tracePoly(sc.top); ctx.fillStyle = `rgba(255,236,180,${0.10 + pulse * 0.10})`; ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 3.4; ctx.strokeStyle = "#fff6d8"; ctx.stroke();
       ctx.restore();
     }
   }
 
   // red alert on territories of yours that are under attack
-  const nowA = performance.now();
-  alertFx = alertFx.filter((f) => nowA - f.start < f.dur + 800);
+  alertFx = alertFx.filter((f) => now - f.start < f.dur + 800);
   alertFx.forEach((f) => {
-    if (!polys[f.id]) return;
-    const pls = 0.5 + 0.5 * Math.sin(nowA / 110);
-    tracePoly(polys[f.id]);
+    const c = cells[f.id]; if (!c) return;
+    const pls = 0.5 + 0.5 * Math.sin(now / 110);
+    tracePoly(c.top);
     ctx.fillStyle = `rgba(255,40,40,${0.12 + 0.2 * pls})`; ctx.fill();
     ctx.save(); ctx.lineWidth = 3; ctx.strokeStyle = `rgba(255,70,60,${0.5 + 0.5 * pls})`;
     ctx.shadowColor = "#ff2a2a"; ctx.shadowBlur = 14; ctx.stroke(); ctx.restore();
   });
 
   // capture effects: white flash + expanding shock ring
-  const nowT = performance.now();
-  captureFx = captureFx.filter((f) => nowT - f.start < 1000);
+  captureFx = captureFx.filter((f) => now - f.start < 1000);
   captureFx.forEach((f) => {
-    const k = (nowT - f.start) / 1000, pos = territoryPos(f.id);
-    if (polys[f.id]) { tracePoly(polys[f.id]); ctx.fillStyle = `rgba(255,255,255,${0.5 * (1 - k)})`; ctx.fill(); }
+    const k = (now - f.start) / 1000, c = cells[f.id]; if (!c) return;
+    tracePoly(c.top); ctx.fillStyle = `rgba(255,255,255,${0.5 * (1 - k)})`; ctx.fill();
     ctx.save();
     ctx.strokeStyle = f.color; ctx.globalAlpha = 1 - k; ctx.lineWidth = 4 * (1 - k) + 1;
     ctx.shadowColor = f.color; ctx.shadowBlur = 16;
-    ctx.beginPath(); ctx.arc(pos.x, pos.y, 12 + k * 85, 0, 6.283); ctx.stroke();
+    ctx.beginPath(); ctx.arc(c.cx, c.cy, 12 + k * 85, 0, 6.283); ctx.stroke();
     ctx.restore();
   });
 
@@ -1583,11 +2210,11 @@ function drawCells(voronoi, total, validTargets) {
     ctx.font = `800 ${13.5 * b * u}px Inter, Arial, sans-serif`;
     const w = Math.max(28 * b * u, ctx.measureText(txt).width + 16 * b * u), hh = 21 * b * u, py = y + 3 * b * u;
     ctx.save();
-    ctx.shadowColor = "rgba(0,0,0,0.5)";
-    ctx.shadowBlur = 4;
-    ctx.shadowOffsetY = 1;
+    ctx.shadowColor = "rgba(0,0,0,0.55)";
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetY = 1.5;
     pill(x, py, w, hh);
-    ctx.fillStyle = "rgba(7,12,22,0.78)";
+    ctx.fillStyle = "rgba(7,12,22,0.82)";
     ctx.fill();
     ctx.restore();
     pill(x, py, w, hh);
@@ -1682,16 +2309,25 @@ const PART = {
   arctic:   { c: "255,255,255", vx: -.006, vy: .03, a: .60 },  volcanic: { c: "255,140,60", vx: .004, vy: -.05, a: .65 },
   neon:     { c: "0,229,255", vx: 0, vy: -.015, a: .50 }
 };
-let parts = null, lastPT = 0;
-function drawParticles() {
-  const w = canvas.width, h = canvas.height, now = performance.now(), dt = Math.min(0.05, (now - lastPT) / 1000); lastPT = now;
-  if (!parts) parts = Array.from({ length: 55 }, () => ({ x: Math.random(), y: Math.random(), r: .7 + Math.random() * 1.8, s: .5 + Math.random() }));
+let parts = null, partsFront = null, lastPT = 0, lastPTF = 0;
+function drawParticles(front) {
+  const w = canvas.width, h = canvas.height, now = performance.now();
+  let dt, arr;
+  if (!front) {
+    dt = Math.min(0.05, (now - lastPT) / 1000); lastPT = now;
+    if (!parts) parts = Array.from({ length: 55 }, () => ({ x: Math.random(), y: Math.random(), r: .7 + Math.random() * 1.8, s: .5 + Math.random() }));
+    arr = parts;
+  } else {
+    dt = Math.min(0.05, (now - lastPTF) / 1000); lastPTF = now;
+    if (!partsFront) partsFront = Array.from({ length: 14 }, () => ({ x: Math.random(), y: Math.random(), r: 1.1 + Math.random() * 2.3, s: .7 + Math.random() * 1.1 }));
+    arr = partsFront;
+  }
   const P = PART[selectedMap] || PART.classic;
-  parts.forEach((p) => {
+  arr.forEach((p) => {
     p.x += P.vx * p.s * dt * 6 + Math.sin(now / 900 + p.y * 10) * 0.0005;
     p.y += P.vy * p.s * dt * 6;
     if (p.x < 0) p.x += 1; if (p.x > 1) p.x -= 1; if (p.y < 0) p.y += 1; if (p.y > 1) p.y -= 1;
-    ctx.fillStyle = `rgba(${P.c},${P.a * (0.5 + 0.5 * Math.sin(now / 600 + p.x * 20))})`;
+    ctx.fillStyle = `rgba(${P.c},${P.a * (front ? 0.75 : 1) * (0.5 + 0.5 * Math.sin(now / 600 + p.x * 20))})`;
     ctx.beginPath(); ctx.arc(p.x * w, p.y * h, p.r, 0, 6.283); ctx.fill();
   });
 }
@@ -1750,11 +2386,14 @@ function drawFrame() {
       : [];
 
   if (hasVoronoi) {
-    // ---- state.io-style tiled cell map ----
-    let voronoi;
-    try { voronoi = buildVoronoi(); } catch (err) { voronoi = null; }
-
-    if (voronoi) drawCells(voronoi, total, validTargets);
+    // ---- 3D floating-tile terrain: cached lit slabs + live effects/labels ----
+    const cells = getGeom();
+    if (cells) {
+      const layer = ensureTerrain(cells);
+      ctx.drawImage(layer, 0, 0, canvas.width, canvas.height);
+      drawCellFx(cells, total, validTargets);
+      drawParticles(true);          // drifting embers / snow / motes in front of the tiles
+    }
   } else {
     // ---- Fallback: circle markers + border lines (used only if the Voronoi lib failed) ----
     ctx.strokeStyle = "rgba(255,255,255,0.15)";
@@ -1960,6 +2599,7 @@ const SFX = (() => {
     select: () => { tone(660, 0.07, "triangle", 0.09); tone(990, 0.09, "triangle", 0.08, null, 0.06); },
     launch: () => { if (!ok("l", 90)) return; noise(0.55, 0.16, 500, 3200, "bandpass"); tone(150, 0.5, "sawtooth", 0.05, 600); },
     impact: () => { if (!ok("i", 90)) return; noise(0.7, 0.4, 2200, 120); tone(130, 0.55, "sine", 0.4, 38); tone(70, 0.4, "square", 0.08, 30); },
+    whistle: () => { if (!ok("w", 120)) return; if (!ensure()) return; const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain(); o.type = "sine"; o.frequency.setValueAtTime(1500, t); o.frequency.exponentialRampToValueAtTime(420, t + 0.55); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.08); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.62); o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.65); },
     capture:() => { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.22, "triangle", 0.1, null, i * 0.07)); },
     lost:   () => { tone(220, 0.3, "sawtooth", 0.07, 110); },
     win:    () => { [523, 659, 784, 1047, 784, 1047, 1318].forEach((f, i) => tone(f, 0.3, "triangle", 0.12, null, i * 0.12)); noise(1.2, 0.08, 6000, 800, "highpass", 0.8); },
