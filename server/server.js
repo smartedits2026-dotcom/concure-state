@@ -17,7 +17,8 @@ const MAX_PLAYERS = 6;          // room capacity
 const QUICK_MATCH_WAIT_MS = Number(process.env.QUICK_MATCH_WAIT_MS) > 0 ? Number(process.env.QUICK_MATCH_WAIT_MS) : 30000;   // after this long waiting, offer "keep waiting" or "add bots" (never auto-add bots)
 const RULES_WAIT_MS = Number(process.env.RULES_WAIT_MS) > 0 ? Number(process.env.RULES_WAIT_MS) : 20000;         // max time players may read the rules screen before round 1 starts
 const MASTERMIND_ROUND_MS = Number(process.env.MASTERMIND_ROUND_MS) > 0 ? Number(process.env.MASTERMIND_ROUND_MS) : 30000;   // planned-order round length (Mastermind: 30 s)
-const SHADOW_ROUND_MS = Number(process.env.SHADOW_ROUND_MS) > 0 ? Number(process.env.SHADOW_ROUND_MS) : 40000;   // Shadow War round length (40 s)
+const SHADOW_ROUND_MS = Number(process.env.SHADOW_ROUND_MS) > 0 ? Number(process.env.SHADOW_ROUND_MS) : 40000;
+const DIPLOMACY_ROUND_MS = Number(process.env.DIPLOMACY_ROUND_MS) > 0 ? Number(process.env.DIPLOMACY_ROUND_MS) : 60000;   // Diplomacy round length (60 s)
 const TRADE_TTL_MS = 25000;
 
 // ---- Troop travel time ----
@@ -45,7 +46,7 @@ const GAME_MODES = {
   rapid:      { name: "Rapid",      available: true },
   mastermind: { name: "Mastermind", available: true },
   shadow:     { name: "Shadow War", available: true },
-  diplomacy:  { name: "Diplomacy",  available: false }
+  diplomacy:  { name: "Diplomacy",  available: true }
 };
 
 const rooms = {};          // roomId -> gameState
@@ -183,6 +184,21 @@ function modeAvailable(mode) {
   return Object.prototype.hasOwnProperty.call(GAME_MODES, mode) && GAME_MODES[mode].available;
 }
 
+// How many independent sides a setup produces: teams in Team Up, players in FFA.
+function sidesCountFor(format, teamSize, players) {
+  return format === "teams" ? Math.floor(players / Math.max(1, teamSize)) : players;
+}
+function validTotalsForMode(gameMode, format, teamSize) {
+  const base = validTotalsFor(format, teamSize);
+  // Diplomacy needs at least 3 sides: FFA 3-6 players; Team Up only 3 teams of 2.
+  return gameMode === "diplomacy" ? base.filter((n) => sidesCountFor(format, teamSize, n) >= 3) : base;
+}
+function nearestOf(list, requested) {
+  if (!list.length) return null;
+  requested = Math.round(Number(requested) || list[0]);
+  return list.reduce((best, n) => (Math.abs(n - requested) < Math.abs(best - requested) ? n : best), list[0]);
+}
+
 // Returns a complete, safe settings object or null when the raw request asks
 // for a mode that is not available yet.
 function sanitizeSettings(raw, opts) {
@@ -190,11 +206,20 @@ function sanitizeSettings(raw, opts) {
   opts = opts || {};
   if (raw.gameMode !== undefined && raw.gameMode !== null && !modeAvailable(raw.gameMode)) return null;
   const gameMode = modeAvailable(raw.gameMode) ? raw.gameMode : "rapid";
-  const format = raw.format === "teams" || raw.mode === "teams" ? "teams" : "ffa";
-  const teamSize = [2, 3].includes(Number(raw.teamSize)) ? Number(raw.teamSize) : 2;
+  let format = raw.format === "teams" || raw.mode === "teams" ? "teams" : "ffa";
+  let teamSize = [2, 3].includes(Number(raw.teamSize)) ? Number(raw.teamSize) : 2;
+  if (gameMode === "diplomacy" && format === "teams" && teamSize !== 2) teamSize = 2;   // only 2-per-team can give 3 sides
   const minPlayers = Math.max(2, Math.floor(Number(opts.minPlayers) || 2));
   const requestedPlayers = raw.players !== undefined ? raw.players : raw.maxPlayers;
-  const players = nearestValidTotal(format, teamSize, requestedPlayers, minPlayers);
+  let players;
+  if (gameMode === "diplomacy") {
+    let totals = validTotalsForMode("diplomacy", format, teamSize);
+    if (!totals.length) { format = "ffa"; teamSize = 2; totals = validTotalsForMode("diplomacy", format, teamSize); }
+    const bigEnough = totals.filter((n) => n >= minPlayers);
+    players = nearestOf(bigEnough.length ? bigEnough : totals, requestedPlayers);
+  } else {
+    players = nearestValidTotal(format, teamSize, requestedPlayers, minPlayers);
+  }
   let countries = COUNTRY_COUNTS.includes(Number(raw.countries)) ? Number(raw.countries) : 24;
   if (countries === 18 && players > 4) countries = 24;
   const map = MAP_KEYS.includes(raw.map) ? raw.map : "classic";
@@ -202,7 +227,9 @@ function sanitizeSettings(raw, opts) {
   let bots = Math.floor(Number(raw.bots));
   if (!Number.isFinite(bots)) bots = opts.defaultBots !== undefined ? opts.defaultBots : 1;
   bots = Math.max(0, Math.min(players - 1, bots));
-  return { gameMode, format, teamSize, players, countries, map, difficulty, bots };
+  // Diplomacy: peace pacts are optional ("Optional 3-round peace pacts"); on by default.
+  const pacts = !(raw.pacts === false || raw.pacts === 0 || raw.pacts === "0" || raw.pacts === "false" || raw.pacts === "off");
+  return { gameMode, format, teamSize, players, countries, map, difficulty, bots, pacts };
 }
 
 function cleanName(name) {
@@ -424,6 +451,8 @@ function createGame(roomId, humanSockets, settings, botCount) {
     interval: null,
     pendingMoves: [],  // troops currently in transit: {fromId, toId, sendAmount, attackerOwner, arrivalAt}
     tradeOffers: {},   // offerId -> { offerId, from, to, give, get, ts } (pending state-trade offers)
+    chat: [],          // recent chat messages (server relay; filtered per audience)
+    chatNextId: 0,
     phase: "rules",
     rulesReady: new Set(),
     rulesTimer: null
@@ -505,6 +534,20 @@ const PLANNED_MODES = {
     hiddenCapital: true,            // capital visible only to its owner and teammates; never relocates
     noTrading: true,                // trades are rejected by the server
     finalOrder: ["states", "troops"]
+  },
+  diplomacy: {
+    name: "Diplomacy",
+    roundMs: DIPLOMACY_ROUND_MS,
+    maxOrders: 2,
+    maxRounds: 25,
+    protectionRounds: 3,            // rounds 1-3: no attacks on other players
+    growNormal: 2, growCapital: 2, growCutOff: 2, troopCap: 30,
+    startingStates: 1, startingTroops: 10,
+    fog: false, hiddenCapital: false, noTrading: false,
+    pacts: true,                    // optional 3-round peace pacts (host can turn them off)
+    pactRounds: 3,                  // accepted pact: next round + 2 more (3 rounds in force)
+    winShare: 0.5,                  // win by controlling at least 50% of all states
+    finalOrder: ["states", "troops"]
   }
 };
 function plannedRules(mode) { return Object.prototype.hasOwnProperty.call(PLANNED_MODES, mode) ? PLANNED_MODES[mode] : null; }
@@ -554,6 +597,18 @@ function initPlannedGame(game) {
     spied: {},                // sideKey -> { stateId: troopCount } revealed for this round only
     preVisBySide: {}          // sideKey -> Set(state ids) visible to that side before the last resolution
   };
+  // Diplomacy: peace pacts (private to the two sides; only breaches are public).
+  // The mode supports them; the host's "Optional 3-round peace pacts" toggle
+  // (settings.pacts === false) turns them off for the match.
+  if (rules.pacts && (!game.settings || game.settings.pacts !== false)) {
+    game.planned.peace = {
+      pacts: [],              // { id, a, b, startRound, endRound } - in force from startRound through endRound
+      proposals: [],          // { id, from, to, by, round } - expire when the round ends
+      nextId: 1,
+      penalties: {}           // sideKey -> round at whose end that side gains no growth (the round after a breach)
+    };
+  }
+  if (!game.chat) game.chat = [];
 }
 
 // ---- Shadow War fog: exact troop counts are visible only on your side's
@@ -626,12 +681,102 @@ function shadowResultFor(game, result, viewerId) {
   }
   return Object.assign({}, result, { events, capitals, scores });
 }
+
+// ---- Diplomacy: peace pacts (side-to-side, private to the two sides).
+// A pact accepted in round R takes effect at the start of round R+1 and lasts
+// 3 rounds (R+1..R+3). Attacking a partner while a pact is in force is allowed
+// but counts as a breach: the pact ends immediately and the breaker's side
+// gains no growth at the end of the following round. Only breaches (and the
+// penalty that follows) are public; signed/expired/declined stay between the
+// two sides. ----
+function pactMatches(pact, a, b) {
+  return !!pact && ((pact.a === a && pact.b === b) || (pact.a === b && pact.b === a));
+}
+function sideMembers(game, sideKey, aliveOnly) {
+  return Object.values(game.players).filter((pl) => sideKeyOf(game, pl.id) === sideKey && (!aliveOnly || pl.alive));
+}
+function sideIsActive(game, sideKey) {
+  return sideMembers(game, sideKey, true).length > 0;
+}
+function sideIsBotControlled(game, sideKey) {
+  const members = sideMembers(game, sideKey, true);
+  return members.length > 0 && members.every((pl) => pl.isBot);
+}
+function sideStateCount(game, sideKey) {
+  let n = 0;
+  for (const id in game.owners) if (game.owners[id] && sideKeyOf(game, game.owners[id]) === sideKey) n++;
+  return n;
+}
+function activePactBetween(peace, a, b, round) {
+  if (!peace || !a || !b || a === b) return null;
+  return peace.pacts.find((pt) => pactMatches(pt, a, b) && pt.startRound <= round && pt.endRound >= round) || null;
+}
+function pactCoveringRound(peace, a, b, round) {
+  if (!peace || a === b) return null;
+  return peace.pacts.find((pt) => pactMatches(pt, a, b) && pt.endRound >= round) || null;
+}
+function pendingProposalBetween(peace, a, b, round) {
+  if (!peace) return null;
+  return peace.proposals.find((pr) => pr.round === round && ((pr.from === a && pr.to === b) || (pr.from === b && pr.to === a))) || null;
+}
+function emitToSide(game, sideKey, event, payload) {
+  for (const pl of Object.values(game.players)) {
+    if (!pl.isBot) io.to(pl.id).emit(event, payload);
+  }
+}
+function emitToSides(game, sides, event, payload) {
+  [...new Set(sides)].forEach((k) => {
+    for (const pl of Object.values(game.players)) {
+      if (!pl.isBot && sideKeyOf(game, pl.id) === k) io.to(pl.id).emit(event, payload);
+    }
+  });
+}
+// What one viewer may know about pacts: only the pacts and proposals that
+// involve their own side (spectators / legacy viewers get none).
+function peaceViewFor(game, viewerId) {
+  const p = game.planned, peace = p && p.peace;
+  if (!peace) return null;
+  const me = viewerId ? game.players[viewerId] : null;
+  const sk = me ? sideKeyOf(game, viewerId) : null;
+  const round = p.round;
+  const pacts = sk ? peace.pacts.filter((pt) => pt.a === sk || pt.b === sk).map((pt) => ({
+    id: pt.id, partner: pt.a === sk ? pt.b : pt.a, startRound: pt.startRound, endRound: pt.endRound,
+    inForce: pt.startRound <= round && pt.endRound >= round
+  })) : [];
+  const proposals = sk ? peace.proposals.filter((pr) => (pr.from === sk || pr.to === sk)).map((pr) => ({
+    id: pr.id, from: pr.from, to: pr.to, by: pr.by, round: pr.round, incoming: pr.to === sk
+  })) : [];
+  return {
+    enabled: true, round, mySide: sk, pactRounds: game.rules.pactRounds,
+    pacts, proposals, penaltyRound: sk ? (peace.penalties[sk] || null) : null
+  };
+}
+// Round result as one viewer may see it: fog modes mask troop counts, and in
+// Diplomacy the pact events stay private to the sides involved (breaches and
+// penalties are public).
+function plannedResultFor(game, result, viewerId) {
+  if (!result) return result;
+  if (game.rules && game.rules.fog) return shadowResultFor(game, result, viewerId);
+  if (game.planned && game.planned.peace) {
+    const me = viewerId ? game.players[viewerId] : null;
+    const sk = me ? sideKeyOf(game, viewerId) : null;
+    const pactEvents = (result.pactEvents || []).filter((e) =>
+      e.t === "broken" || e.t === "penalty" || (sk && (e.a === sk || e.b === sk)));
+    return Object.assign({}, result, { pactEvents });
+  }
+  return result;
+}
+// Does each viewer need their own copy of the game state / round result?
+function needsPersonalisedView(game) {
+  return !!(game.planned && game.rules && (game.rules.fog || game.planned.peace));
+}
+
 // What a client may know about the planned round. Orders of other players are
 // never included; only who has locked in.
 function plannedPublicView(game, viewerId) {
   const p = game.planned, rules = game.rules;
   if (!rules.fog) {
-    return {
+    const out = {
       round: p.round,
       maxRounds: rules.maxRounds,
       maxOrders: rules.maxOrders,
@@ -644,8 +789,11 @@ function plannedPublicView(game, viewerId) {
       keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
       protectionRounds: rules.protectionRounds,
       troopCap: rules.troopCap,
-      lastResult: p.lastResult
+      lastResult: plannedResultFor(game, p.lastResult, viewerId)
     };
+    if (rules.winShare) out.winStates = Math.ceil(Object.keys(game.owners).length * rules.winShare - 1e-9);
+    if (p.peace) out.peace = peaceViewFor(game, viewerId);
+    return out;
   }
   // ---- Shadow War (fog) view, tailored to one viewer ----
   const me = viewerId ? game.players[viewerId] : null;
@@ -686,40 +834,45 @@ function plannedPublicView(game, viewerId) {
 // viewer is not allowed to know before the payload ever leaves the server.
 function serializeStateFor(game, viewerId) {
   const out = serializeState(game);
-  if (game.rules && game.rules.fog && game.planned) {
+  if (!game.planned) return out;
+  if (game.rules && game.rules.fog) {
     const vis = shadowVisibleFor(game, viewerId);
     const masked = {};
     for (const id in game.troops) masked[id] = (vis === null || vis.has(Number(id))) ? game.troops[id] : null;
     out.troops = masked;
     out.planned = plannedPublicView(game, viewerId);
+  } else if (game.planned.peace) {
+    out.planned = plannedPublicView(game, viewerId);   // Diplomacy: pacts/proposals are per-side
   }
   return out;
 }
 
-// Emit gameState to everyone in the room, personalised per viewer in fog modes.
-function emitGameState(game) {
+// Send one event to every socket in the room with a payload built per viewer
+// (fog of war troop masks, private pact events). Falls back to the sockets
+// remembered by launchGame when the Socket.IO adapter cannot list them.
+function emitPersonalised(game, event, makePayload) {
   const roomId = game.roomId;
-  if (!(game.rules && game.rules.fog)) { io.to(roomId).emit("gameState", serializeState(game)); return; }
-  const fallback = () => (game.humanSockets || []).forEach((s) => { if (s && s.emit) s.emit("gameState", serializeStateFor(game, s.id)); });
+  const fallback = () => (game.humanSockets || []).forEach((s) => { if (s && s.emit) s.emit(event, makePayload(s.id)); });
   let ch;
   try { ch = io.in && io.in(roomId); } catch (e) { ch = null; }
   if (ch && typeof ch.fetchSockets === "function") {
     ch.fetchSockets().then((list) => {
-      list.forEach((s) => s.emit("gameState", serializeStateFor(game, s.id)));
+      list.forEach((s) => s.emit(event, makePayload(s.id)));
     }).catch(fallback);
   } else fallback();
 }
-// Round result, filtered per viewer in fog modes (hidden troop counts leak otherwise).
+
+// Emit gameState to everyone in the room, personalised per viewer for fog
+// modes and for Diplomacy (where pacts are private to the two sides).
+function emitGameState(game) {
+  if (!needsPersonalisedView(game)) { io.to(game.roomId).emit("gameState", serializeState(game)); return; }
+  emitPersonalised(game, "gameState", (viewerId) => serializeStateFor(game, viewerId));
+}
+// Round result, filtered per viewer: hidden troop counts in fog modes, private
+// pact events in Diplomacy (public breaches/penalties stay for everyone).
 function emitRoundResolved(game, round, result) {
-  if (!(game.rules && game.rules.fog)) { io.to(game.roomId).emit("roundResolved", { round, result }); return; }
-  const fallback = () => (game.humanSockets || []).forEach((s) => { if (s && s.emit) s.emit("roundResolved", { round, result: shadowResultFor(game, result, s.id) }); });
-  let ch;
-  try { ch = io.in && io.in(game.roomId); } catch (e) { ch = null; }
-  if (ch && typeof ch.fetchSockets === "function") {
-    ch.fetchSockets().then((list) => {
-      list.forEach((s) => s.emit("roundResolved", { round, result: shadowResultFor(game, result, s.id) }));
-    }).catch(fallback);
-  } else fallback();
+  if (!needsPersonalisedView(game)) { io.to(game.roomId).emit("roundResolved", { round, result }); return; }
+  emitPersonalised(game, "roundResolved", (viewerId) => ({ round, result: plannedResultFor(game, result, viewerId) }));
 }
 
 // Deterministic combat. Attackers win only if A > 1.2 * D (5A > 6D).
@@ -889,14 +1042,221 @@ function shadowChooseCapital(game, pid, stateId) {
   return { ok: true, state: id };
 }
 
+// ---- Diplomacy: peace pact actions ----
+function peaceOf(game) { return game.planned && game.planned.peace ? game.planned.peace : null; }
+function hashStr(s) {
+  let h = 0;
+  s = String(s);
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return (h >>> 0) || 1;
+}
+function pactPublicView(pt) { return { id: pt.id, a: pt.a, b: pt.b, startRound: pt.startRound, endRound: pt.endRound }; }
+function makePact(peace, x, y, round, rules) {
+  const pact = {
+    id: peace.nextId++, a: x < y ? x : y, b: x < y ? y : x,
+    startRound: round + 1, endRound: round + rules.pactRounds, signedRound: round
+  };
+  peace.pacts.push(pact);
+  return pact;
+}
+// Why a pact between two sides cannot be made (or signed) for next round, or null when it can.
+function pactBlockReason(game, sideA, sideB, round) {
+  const peace = peaceOf(game);
+  if (!peace) return "Peace pacts are turned off in this match.";
+  if (!sideB || sideA === sideB) return "Pick another side to make peace with.";
+  if (!sideIsActive(game, sideA) || !sideIsActive(game, sideB)) return "That side is no longer in the game.";
+  if (pactCoveringRound(peace, sideA, sideB, round + 1)) return "You already have a peace pact with that side.";
+  return null;
+}
+
+// Propose a pact to another side (any alive member of a side may propose for it).
+function proposePact(game, pid, targetSide) {
+  const p = game.planned, peace = peaceOf(game);
+  if (!peace) return { ok: false, message: "Peace pacts are turned off in this match." };
+  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
+  const me = game.players[pid];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated and cannot propose pacts." };
+  const mySide = sideKeyOf(game, pid);
+  const target = typeof targetSide === "string" ? targetSide : "";
+  const known = new Set(Object.values(game.players).map((pl) => sideKeyOf(game, pl.id)));
+  if (!known.has(target)) return { ok: false, message: "Pick another side to make peace with." };
+  const block = pactBlockReason(game, mySide, target, p.round);
+  if (block) return { ok: false, message: block };
+  if (pendingProposalBetween(peace, mySide, target, p.round)) return { ok: false, message: "A peace proposal between these sides is already pending this round." };
+  const prop = { id: peace.nextId++, from: mySide, to: target, by: pid, round: p.round };
+  peace.proposals.push(prop);
+  return { ok: true, proposal: Object.assign({ incoming: false }, prop) };
+}
+
+// Accept or decline a pending proposal addressed to the responder's side.
+function respondPact(game, pid, id, accept) {
+  const p = game.planned, rules = game.rules, peace = peaceOf(game);
+  if (!peace) return { ok: false, message: "Peace pacts are turned off in this match." };
+  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
+  const me = game.players[pid];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
+  const mySide = sideKeyOf(game, pid);
+  const prop = peace.proposals.find((pr) => pr.id === Number(id) && pr.round === p.round);
+  if (!prop) return { ok: false, message: "That proposal is no longer available." };
+  if (prop.to !== mySide) return { ok: false, message: "Only the side that received the proposal can answer it." };
+  peace.proposals = peace.proposals.filter((pr) => pr !== prop);
+  const info = { id: prop.id, from: prop.from, to: prop.to, a: prop.from, b: prop.to, by: prop.by };
+  if (!accept) return { ok: true, accepted: false, declined: true, proposal: info };
+  const block = pactBlockReason(game, prop.from, prop.to, p.round);
+  if (block) return { ok: false, message: block };
+  const pact = makePact(peace, prop.from, prop.to, p.round, rules);
+  return { ok: true, accepted: true, proposal: info, pact: pactPublicView(pact), startRound: pact.startRound, endRound: pact.endRound };
+}
+
+// Diplomacy: attacks ordered against a state owned by a pact partner at the
+// start of the round. `attackOrders` holds every validated attack order this
+// round (even ones stopped in a border clash). One breach per pact and breaker.
+function findPactBreaches(game, round, ownersAtStart, attackOrders) {
+  const peace = peaceOf(game);
+  const out = [];
+  if (!peace) return out;
+  for (const a of attackOrders) {
+    const targetOwner = ownersAtStart[a.to];
+    if (!targetOwner) continue;
+    const breaker = sideKeyOf(game, a.owner), victim = sideKeyOf(game, targetOwner);
+    if (breaker === victim) continue;
+    const pact = activePactBetween(peace, breaker, victim, round);
+    if (!pact) continue;
+    if (!out.some((b) => b.pactId === pact.id && b.breaker === breaker)) {
+      out.push({ pactId: pact.id, breaker, victim, by: a.owner, state: a.to });
+    }
+  }
+  return out;
+}
+
+// Mastermind / Diplomacy: a trade moved states - cancel every queued order that
+// starts from or targets one of the traded states. A human whose plans changed
+// is unlocked (and told through "ordersUpdated") so they can redo them before
+// the round resolves. Returns the number of orders cancelled.
+function cancelOrdersForTradedStates(game, tradedIds) {
+  const p = game.planned;
+  let cancelled = 0;
+  if (!p) return cancelled;
+  const traded = new Set(tradedIds);
+  for (const pid of Object.keys(p.orders)) {
+    const before = p.orders[pid] || [];
+    const after = before.filter((o) => !traded.has(o.from) && !traded.has(o.to));
+    if (after.length === before.length) continue;
+    cancelled += before.length - after.length;
+    p.orders[pid] = after;
+    const pl = game.players[pid];
+    if (pl && !pl.isBot) {
+      if (p.locked.has(pid)) p.locked.delete(pid);
+      io.to(pid).emit("ordersUpdated", { orders: after, locked: false, round: p.round, reason: "trade", cancelled: before.length - after.length });
+    }
+  }
+  return cancelled;
+}
+
+// Bot diplomacy (deterministic, difficulty only changes how choosy they are).
+// `botSide` is the side answering `prop`; `prop.from` is the proposer's side.
+function botAcceptsPact(game, botSide, prop) {
+  const p = game.planned;
+  const L = BOT_PLAN_LEVELS[game.difficulty] || BOT_PLAN_LEVELS.normal;
+  if (pactBlockReason(game, botSide, prop.from, p.round)) return false;
+  const mine = sideStateCount(game, botSide), theirs = sideStateCount(game, prop.from);
+  if (mine <= 0 || theirs <= 0) return false;
+  let border = 0;
+  const myStates = [], theirStates = new Set();
+  for (const idStr of Object.keys(game.owners)) {
+    const o = game.owners[idStr];
+    if (!o) continue;
+    const sk = sideKeyOf(game, o);
+    if (sk === botSide) myStates.push(Number(idStr));
+    else if (sk === prop.from) theirStates.add(Number(idStr));
+  }
+  for (const s of myStates) if ((game.adjacency[s] || []).some((nb) => theirStates.has(nb))) border++;
+  const early = p.round <= 6;
+  const threatened = border >= 2 || (border >= 1 && (early || theirs >= mine));
+  if (!threatened) return false;
+  const roll = botHash(p.round * 7 + prop.id, hashStr(botSide), hashStr(prop.from));
+  const chance = 0.45 + 0.25 * L.aggression + (early ? 0.1 : 0);
+  return roll < chance;
+}
+
+// Answer every pending proposal addressed to a bot-controlled side (called
+// right after a human proposes and at the start of bot planning).
+function botPactDecisions(game) {
+  const p = game.planned, rules = game.rules, peace = peaceOf(game);
+  if (!peace) return false;
+  let changed = false;
+  for (const prop of peace.proposals.slice()) {
+    if (prop.round !== p.round) continue;
+    if (!sideIsBotControlled(game, prop.to)) continue;
+    const accepted = botAcceptsPact(game, prop.to, prop);
+    peace.proposals = peace.proposals.filter((pr) => pr !== prop);
+    let ev;
+    if (accepted) {
+      const pact = makePact(peace, prop.from, prop.to, p.round, rules);
+      ev = { t: "signed", id: pact.id, a: pact.a, b: pact.b, startRound: pact.startRound, endRound: pact.endRound, accepted: true };
+    } else {
+      ev = { t: "declined", id: prop.id, a: prop.from, b: prop.to, accepted: false };
+    }
+    emitToSides(game, [prop.from, prop.to], "pactUpdate", ev);
+    changed = true;
+  }
+  return changed;
+}
+
+// Bot-controlled sides may offer a pact once per round to the most threatening
+// neighbour that is not already a partner.
+function botPactRound(game) {
+  const p = game.planned, rules = game.rules, peace = peaceOf(game);
+  if (!peace || p.round < 2) return;
+  const L = BOT_PLAN_LEVELS[game.difficulty] || BOT_PLAN_LEVELS.normal;
+  const round = p.round;
+  const sides = [...new Set(Object.values(game.players).filter((pl) => pl.alive).map((pl) => sideKeyOf(game, pl.id)))];
+  for (const sk of sides) {
+    if (!sideIsBotControlled(game, sk)) continue;
+    if (peace.proposals.some((pr) => pr.round === round && pr.from === sk)) continue;
+    const myStates = [], bySide = {};
+    for (const idStr of Object.keys(game.owners)) {
+      const o = game.owners[idStr];
+      if (!o) continue;
+      const os = sideKeyOf(game, o);
+      if (os === sk) myStates.push(Number(idStr));
+      else (bySide[os] = bySide[os] || new Set()).add(Number(idStr));
+    }
+    let best = null, bestScore = 0;
+    for (const os of Object.keys(bySide)) {
+      if (pactBlockReason(game, sk, os, round)) continue;
+      if (pendingProposalBetween(peace, sk, os, round)) continue;
+      let border = 0;
+      for (const s of myStates) for (const nb of game.adjacency[s] || []) if (bySide[os].has(nb)) border++;
+      if (!border) continue;
+      const score = border * 2 + sideStateCount(game, os) * 0.5;
+      if (score > bestScore) { bestScore = score; best = os; }
+    }
+    if (!best) continue;
+    const roll = botHash(round * 13 + 5, hashStr(sk), hashStr(best));
+    const chance = 0.25 + 0.3 * L.aggression;
+    if (roll > chance) continue;
+    const by = sideMembers(game, sk, true).filter((pl) => pl.isBot).sort((a, b) => String(a.id).localeCompare(String(b.id)))[0];
+    if (!by) continue;
+    const r = proposePact(game, by.id, best);
+    if (r.ok) {
+      const prop = r.proposal;
+      emitToSides(game, [prop.from, prop.to], "pactUpdate", { t: "proposed", id: prop.id, from: prop.from, to: prop.to, by: prop.by, round: prop.round, bot: true });
+    }
+  }
+  botPactDecisions(game);
+}
+
 // Growth at the end of a round: capital +4, connected states +2, states cut
 // off from the owner's capital +0. Only owned states grow, up to the mode cap
-// (existing armies above the cap are never reduced).
-function applyPlannedGrowth(game) {
+// (existing armies above the cap are never reduced). `skipSides` (Diplomacy):
+// sides that broke a peace pact last round gain nothing this round.
+function applyPlannedGrowth(game, skipSides) {
   const rules = game.rules, cap = rules.troopCap;
   for (const idStr of Object.keys(game.owners)) {
     const owner = game.owners[idStr];
     if (!owner) continue;
+    if (skipSides && skipSides.has(sideKeyOf(game, owner))) continue;
     const id = Number(idStr);
     let gain;
     if (game.capitals[owner] === id) gain = rules.growCapital;
@@ -938,13 +1298,24 @@ function plannedEndCheck(game, resolvedRound, scores, keyHold) {
     if (sides.length === 1) return { reason: "elimination", sideKey: sides[0] };
     return { reason: "draw", sideKey: null };
   }
-  // 2) key-city streak
+  // 2) Diplomacy: a side that controls at least half of all states wins at once
+  //    (checked after eliminations, before the round-25 fallback).
+  if (rules.winShare) {
+    const totalStates = Object.keys(game.owners).length;
+    const need = Math.ceil(totalStates * rules.winShare - 1e-9);
+    const majority = sides.filter((k) => (scores[k].states || 0) >= need);
+    if (majority.length) {
+      majority.sort((a, b) => plannedRankCompare(rules, scores[b], scores[a]) || String(a).localeCompare(String(b)));
+      return { reason: "share", sideKey: majority[0] };
+    }
+  }
+  // 3) key-city streak
   const streaking = sides.filter((k) => keyHold[k] && keyHold[k].streak >= rules.keyStreakToWin);
   if (streaking.length) {
     streaking.sort((a, b) => plannedRankCompare(rules, scores[b], scores[a]) || String(a).localeCompare(String(b)));
     return { reason: "key_cities", sideKey: streaking[0] };
   }
-  // 3) round limit: key cities -> states -> troops -> draw
+  // 4) round limit: key cities -> states -> troops -> draw
   if (resolvedRound >= rules.maxRounds) {
     const ranked = sides.slice().sort((a, b) => plannedRankCompare(rules, scores[b], scores[a]) || String(a).localeCompare(String(b)));
     if (ranked.length > 1 && plannedRankCompare(rules, scores[ranked[0]], scores[ranked[1]]) === 0) return { reason: "draw", sideKey: null };
@@ -978,6 +1349,10 @@ function resolvePlannedRound(game) {
   p.resolving = true;
   const resolvedRound = p.round;
   const events = [];
+  // Diplomacy: who owned every state when the round began (used to decide
+  // whether an attack was ordered against a peace-pact partner's state).
+  const ownersAtStart = p.peace ? Object.assign({}, game.owners) : null;
+  const pactEvents = [];
 
   // Shadow War: snapshot what each side could see before anything changes (used
   // to filter the round report per viewer), then make sure capitals exist.
@@ -1077,6 +1452,17 @@ function resolvePlannedRound(game) {
     }
   }
 
+  // 4.5) Diplomacy: attacking a peace-pact partner is allowed, but it is a
+  // breach. The pact ends immediately and the breaker's side gains no growth
+  // at the end of the NEXT round (end of round R+1 for a breach in round R).
+  if (p.peace) {
+    for (const br of findPactBreaches(game, resolvedRound, ownersAtStart, attacks)) {
+      p.peace.pacts = p.peace.pacts.filter((pt) => pt.id !== br.pactId);
+      p.peace.penalties[br.breaker] = resolvedRound + 1;
+      pactEvents.push({ t: "broken", breaker: br.breaker, victim: br.victim, by: br.by, state: br.state, round: resolvedRound, penaltyRound: resolvedRound + 1 });
+    }
+  }
+
   // 5) eliminations + capital relocation
   // Shadow War: losing your capital eliminates you; every state you still own
   // becomes neutral with the troops standing on it. Your orders this round
@@ -1103,8 +1489,35 @@ function resolvePlannedRound(game) {
   }
   ensureCapitals(game, events);
 
-  // 6) growth
-  applyPlannedGrowth(game);
+  // 5.5) Diplomacy: pacts end when a side is eliminated or after their last
+  // round; every still-pending proposal expires at the end of the round.
+  if (p.peace) {
+    for (const pt of p.peace.pacts.slice()) {
+      const dead = !sideIsActive(game, pt.a) || !sideIsActive(game, pt.b);
+      if (dead) {
+        p.peace.pacts = p.peace.pacts.filter((x) => x !== pt);
+        pactEvents.push({ t: "ended", id: pt.id, a: pt.a, b: pt.b, reason: "eliminated" });
+      } else if (pt.endRound <= resolvedRound) {
+        p.peace.pacts = p.peace.pacts.filter((x) => x !== pt);
+        pactEvents.push({ t: "expired", id: pt.id, a: pt.a, b: pt.b });
+      }
+    }
+    for (const pr of p.peace.proposals) pactEvents.push({ t: "proposalExpired", id: pr.id, a: pr.from, b: pr.to });
+    p.peace.proposals = [];
+  }
+
+  // 6) growth (Diplomacy: a side that broke a pact last round gains nothing now)
+  const skipGrowth = new Set();
+  if (p.peace) {
+    for (const k of Object.keys(p.peace.penalties)) {
+      if (p.peace.penalties[k] === resolvedRound) {
+        skipGrowth.add(k);
+        delete p.peace.penalties[k];
+        pactEvents.push({ t: "penalty", side: k, round: resolvedRound });
+      } else if (p.peace.penalties[k] < resolvedRound) delete p.peace.penalties[k];
+    }
+  }
+  applyPlannedGrowth(game, skipGrowth);
 
   // 7) key-city hold streaks per side
   const scores = plannedScores(game);
@@ -1120,7 +1533,7 @@ function resolvePlannedRound(game) {
   // 8) winner?
   const end = plannedEndCheck(game, resolvedRound, scores, keyHold);
   const result = {
-    round: resolvedRound, events, keyHold, capitals: Object.assign({}, game.capitals), scores,
+    round: resolvedRound, events, pactEvents, keyHold, capitals: Object.assign({}, game.capitals), scores,
     winner: end ? { reason: end.reason, side: end.sideKey || null } : null
   };
   p.lastResult = result;
@@ -1179,6 +1592,16 @@ function startPlannedGame(game) {
 function plannedAfterDeparture(game) {
   if (!game.planned || game.phase !== "play") return false;
   ensureCapitals(game, null);
+  const peace = peaceOf(game);
+  if (peace) {
+    // Diplomacy: a pact ends when either side leaves the game (no living players left)
+    for (const pt of peace.pacts.slice()) {
+      if (sideIsActive(game, pt.a) && sideIsActive(game, pt.b)) continue;
+      peace.pacts = peace.pacts.filter((x) => x !== pt);
+      emitToSides(game, [pt.a, pt.b], "pactUpdate", { t: "ended", id: pt.id, a: pt.a, b: pt.b, reason: "eliminated" });
+    }
+    peace.proposals = peace.proposals.filter((pr) => sideIsActive(game, pr.from) && sideIsActive(game, pr.to));
+  }
   const scores = plannedScores(game);
   const sides = Object.keys(scores);
   if (sides.length > 1) return false;
@@ -1253,6 +1676,8 @@ function planBotOrders(game, botId) {
       } else {
         // enemy state: not allowed in the opening rounds
         if (round <= rules.protectionRounds) continue;
+        // Diplomacy: bots honour peace pacts - no attacks on a partner while the pact is in force
+        if (p.peace && activePactBetween(p.peace, sideKeyOf(game, botId), sideKeyOf(game, o), round)) continue;
         const D = T(nb);
         const need = Math.max(D + 1, Math.floor((D * 6) / 5) + 1);
         if (need > avail) continue;
@@ -1281,6 +1706,9 @@ function botPlanRound(game) {
   const p = game.planned;
   if (!p) return;
   const rules = game.rules;
+  // Diplomacy: bot sides may open a pact offer (and answer other bots' offers)
+  // before they plan their orders, so a pact already in force is respected.
+  if (p.peace) botPactRound(game);
   for (const pl of Object.values(game.players)) {
     if (!pl.isBot || !pl.alive) continue;
     const v = validatePlannedOrders(game, pl.id, planBotOrders(game, pl.id));
@@ -1672,12 +2100,15 @@ io.on("connection", (socket) => {
     removeFromQueue(socket, true);
 
     if (raw.soloMode) {
+      const requestedSolo = raw.gameMode !== undefined && raw.gameMode !== null ? raw.gameMode : "rapid";
+      if (!modeAvailable(requestedSolo)) { socket.emit("setupError", { message: "That game mode is not available yet." }); return; }
       let bots = Math.floor(Number(raw.bots));
       if (!Number.isFinite(bots)) bots = 3;
       bots = Math.max(1, Math.min(5, bots));
+      if (requestedSolo === "diplomacy") bots = Math.max(2, bots);   // Diplomacy needs at least 3 sides
       const settings = sanitizeSettings({
-        gameMode: raw.gameMode, format: "ffa", teamSize: 2, players: bots + 1,
-        countries: raw.countries, map: raw.map, difficulty: raw.difficulty, bots
+        gameMode: requestedSolo, format: "ffa", teamSize: 2, players: bots + 1,
+        countries: raw.countries, map: raw.map, difficulty: raw.difficulty, bots, pacts: raw.pacts
       }, { minPlayers: 2 });
       if (!settings) { socket.emit("setupError", { message: "That game mode is not available yet." }); return; }
       settings.bots = bots;
@@ -1685,15 +2116,17 @@ io.on("connection", (socket) => {
       return;
     }
 
-    const requested = raw.gameMode !== undefined ? raw.gameMode : "rapid";
+    const requested = raw.gameMode !== undefined && raw.gameMode !== null ? raw.gameMode : "rapid";
     if (!modeAvailable(requested)) { socket.emit("queueError", { message: "That game mode is not available yet." }); return; }
+    // Quick Match is always Free For All; Diplomacy therefore needs 3-6 players
+    // (a request for 2 players is moved up to the nearest valid total, 3).
     const settings = sanitizeSettings({
-      gameMode: "rapid",
+      gameMode: requested,
       format: "ffa", teamSize: 2,
       players: raw.players !== undefined ? raw.players : raw.maxPlayers,
-      countries: raw.countries, map: raw.map, difficulty: raw.difficulty
+      countries: raw.countries, map: raw.map, difficulty: raw.difficulty, pacts: raw.pacts
     }, { minPlayers: 2 });
-    settings.gameMode = requested;
+    if (!settings) { socket.emit("queueError", { message: "That game mode is not available yet." }); return; }
 
     const key = quickKey(settings);
     const b = quickQueues[key] || (quickQueues[key] = { key, settings: Object.assign({}, settings), entries: [], timer: null });
@@ -1824,6 +2257,15 @@ io.on("connection", (socket) => {
     const humans = lobby.sockets.slice();
     const bots = Math.max(0, Math.min(s.bots, s.players - humans.length));
     const total = humans.length + bots;
+    // Diplomacy needs at least 3 sides: FFA 3-6 players, Team Up only 3 teams of 2 (6 players).
+    // Checked first so the player gets the Diplomacy-specific message instead of the generic one.
+    if (s.gameMode === "diplomacy") {
+      const sides = sidesCountFor(s.format, s.teamSize, total);
+      if (total < 3 || sides < 3) {
+        socket.emit("customMatchError", { message: s.format === "teams" ? "Diplomacy Team Up needs 3 teams of 2 (6 players). Adjust the bots or wait for more players." : "Diplomacy needs at least 3 sides — wait for someone to join or add bots." });
+        return;
+      }
+    }
     if (total < 2) {
       socket.emit("customMatchError", { message: "Need at least 2 players — wait for someone to join or add a bot." });
       return;
@@ -1965,6 +2407,39 @@ io.on("connection", (socket) => {
     emitGameState(game);
   });
 
+  // ---- Diplomacy: peace pacts (propose / accept / decline) ----
+  // Proposals are answered by any member of the receiving side; a proposal
+  // addressed to a bot-controlled side is answered at once, deterministically.
+  // Only the two sides involved learn about proposals, signings and expiries -
+  // breaches are announced to everyone through the round result.
+  socket.on("proposePact", (payload) => {
+    const { roomId, side } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "propose", message: "Peace pacts are only available in Diplomacy." }); return; }
+    const r = proposePact(game, socket.id, side);
+    if (!r.ok) { socket.emit("pactResult", { ok: false, action: "propose", message: r.message }); return; }
+    const prop = r.proposal;
+    socket.emit("pactResult", { ok: true, action: "propose", id: prop.id, to: prop.to, round: prop.round });
+    emitToSides(game, [prop.from, prop.to], "pactUpdate", { t: "proposed", id: prop.id, from: prop.from, to: prop.to, by: prop.by, round: prop.round, bot: !!game.players[socket.id].isBot });
+    botPactDecisions(game);        // bots answer immediately (no-op when no bot side is addressed)
+    emitGameState(game);
+  });
+
+  socket.on("respondPact", (payload) => {
+    const { roomId, id, accept } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "respond", message: "Peace pacts are only available in Diplomacy." }); return; }
+    const r = respondPact(game, socket.id, id, !!accept);
+    if (!r.ok) { socket.emit("pactResult", { ok: false, action: "respond", message: r.message }); return; }
+    const pr = r.proposal;
+    const ev = r.accepted
+      ? { t: "signed", id: r.pact.id, a: pr.a, b: pr.b, startRound: r.startRound, endRound: r.endRound, accepted: true }
+      : { t: "declined", id: pr.id, a: pr.a, b: pr.b, accepted: false };
+    socket.emit("pactResult", Object.assign({ ok: true, action: "respond" }, ev));
+    emitToSides(game, [pr.a, pr.b], "pactUpdate", ev);
+    emitGameState(game);
+  });
+
   // ---- State trading ----
   // A trade really swaps ownership on the server: the traded states change
   // owner immediately (colour, attack authority, reinforce/attack rules and
@@ -2078,12 +2553,96 @@ io.on("connection", (socket) => {
     };
     deliver(offer.to, offer.give, offer.giveTroops);       // offerer's troops -> receiver
     deliver(offer.from, offer.get, offer.getTroops);       // receiver's troops -> offerer
-    if (game.planned) ensureCapitals(game, null);           // a traded-away capital moves to the strongest kept state
+    if (game.planned) {
+      ensureCapitals(game, null);                           // a traded-away capital moves to the strongest kept state
+      cancelOrdersForTradedStates(game, offer.give.concat(offer.get));
+    }
     emitGameState(game);
     io.to(roomId).emit("tradeResult", {
       offerId, accepted: true,
       from: offer.from, to: offer.to, give: offer.give, get: offer.get, giveTroops: offer.giveTroops, getTroops: offer.getTroops
     });
+  });
+
+  // ---- Chat relay (server-side, filtered per audience; Firebase "chats/" is no longer used) ----
+  // Audiences: "all" = Everyone (Rapid only), "side" = your team in Team Up
+  // (any mode) and your side in Diplomacy, "pm" = one-to-one. The server
+  // decides who may send what and filters every message per recipient.
+  const CHAT_MAX_LEN = 240, CHAT_KEEP = 80, CHAT_HISTORY = 40;
+  const chatAudienceAllowed = (game, audience) => {
+    if (audience === "all") return !game.gameMode || game.gameMode === "rapid";
+    if (audience === "side") return game.mode === "teams" || game.gameMode === "diplomacy";
+    if (audience === "pm") return true;
+    return false;
+  };
+  const cleanChatText = (text) => String(text === undefined || text === null ? "" : text)
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, CHAT_MAX_LEN);
+  const chatVisibleTo = (game, msg, viewerId) => {
+    if (viewerId === msg.from) return true;
+    if (msg.audience === "all") return true;
+    if (!game.players[viewerId]) return false;
+    if (msg.audience === "side") return sideKeyOf(game, viewerId) === msg.sideKey;
+    if (msg.audience === "pm") return msg.to === viewerId;
+    return false;
+  };
+  const chatWire = (msg) => ({ id: msg.id, from: msg.from, name: msg.name, text: msg.text, audience: msg.audience, to: msg.to || null, ts: msg.ts, round: msg.round || null });
+
+  socket.on("chatHistory", (payload) => {
+    const roomId = payload && payload.roomId;
+    const game = rooms[roomId];
+    if (!game || !game.players[socket.id]) return;
+    const messages = (game.chat || []).filter((m) => chatVisibleTo(game, m, socket.id)).slice(-CHAT_HISTORY).map(chatWire);
+    socket.emit("chatHistory", { roomId, messages });
+  });
+
+  socket.on("chatSend", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    const roomId = raw.roomId;
+    const game = rooms[roomId];
+    const me = game && game.players[socket.id];
+    if (!game || !me) return;
+    let inRoom = true;
+    try { if (socket.rooms && typeof socket.rooms.has === "function") inRoom = socket.rooms.has(roomId); } catch (e) { inRoom = true; }
+    if (!inRoom) return;
+    const audience = raw.audience === "side" || raw.audience === "pm" ? raw.audience : "all";
+    if (!chatAudienceAllowed(game, audience)) {
+      const message = audience === "all"
+        ? (game.gameMode === "diplomacy" ? "There is no public chat in Diplomacy — use side chat or private messages." : "Public chat is only available in Rapid — use private messages or your team channel.")
+        : "That chat channel is not available in this mode.";
+      socket.emit("chatError", { message });
+      return;
+    }
+    const text = cleanChatText(raw.text);
+    if (!text) return;
+    const now = Date.now();
+    socket.__chatTimes = (socket.__chatTimes || []).filter((t) => now - t < 4000);
+    if (socket.__chatTimes.length >= 6) { socket.emit("chatError", { message: "Slow down a little — too many messages at once." }); return; }
+    const msg = {
+      id: ++game.chatNextId, from: socket.id, name: me.name, text, audience, to: null,
+      ts: now, round: game.planned ? game.planned.round : null
+    };
+    if (audience === "side") msg.sideKey = sideKeyOf(game, socket.id);
+    if (audience === "pm") {
+      const to = typeof raw.to === "string" ? raw.to : "";
+      const other = game.players[to];
+      if (!other || to === socket.id || other.isBot) { socket.emit("chatError", { message: "Pick a player to send a private message to." }); return; }
+      msg.to = to;
+    }
+    socket.__chatTimes.push(now);
+    game.chat.push(msg);
+    if (game.chat.length > CHAT_KEEP) game.chat.splice(0, game.chat.length - CHAT_KEEP);
+    const wire = chatWire(msg);
+    if (audience === "all") {
+      io.to(roomId).emit("chatMessage", { roomId, message: wire });
+    } else if (audience === "side") {
+      for (const pl of Object.values(game.players)) {
+        if (!pl.isBot && sideKeyOf(game, pl.id) === msg.sideKey) io.to(pl.id).emit("chatMessage", { roomId, message: wire });
+      }
+    } else {
+      io.to(msg.from).emit("chatMessage", { roomId, message: wire });
+      io.to(msg.to).emit("chatMessage", { roomId, message: wire });
+    }
   });
 
   socket.on("disconnect", () => {
@@ -2114,7 +2673,7 @@ io.on("connection", (socket) => {
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
-app.get("/version", (req, res) => res.send("State Conquest server - v7 shadow: adds Shadow War (40 s rounds, 3 orders, fog of war on troop counts, 3 spies per player, secret capital in round 1, losing the capital eliminates you, no trading) on top of v6 mastermind (planned orders, capitals + key cities), v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
+app.get("/version", (req, res) => res.send("State Conquest server - v8 diplomacy: adds Diplomacy (60 s rounds, 2 orders, 3+ sides, optional 3-round peace pacts with breach penalties, win by controlling half the world, server-relayed chat) on top of v7 shadow (Shadow War: 40 s rounds, fog of war, spies, secret capitals, no trading), v6 mastermind (planned orders, capitals + key cities), v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
