@@ -798,7 +798,7 @@ let rulesCountdown = null;
 // ---- Game modes ---------------------------------------------------------
 // A mode unlocks only when its server rules engine exists; buttons for modes
 // the server does not implement yet are visibly disabled ("Coming soon").
-const AVAILABLE_GAME_MODES = ["rapid"];
+const AVAILABLE_GAME_MODES = ["rapid", "mastermind"];
 const ICON_BOLT = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
 const ICON_MIND = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5.6 1.2.6 2.2h6c0-1 0-1.7.6-2.2A6 6 0 0 0 12 3z"/></svg>';
 const ICON_EYE = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
@@ -817,11 +817,13 @@ const GAME_MODE_INFO = {
   mastermind: {
     name: "Mastermind", icon: ICON_MIND, desc: "30s rounds, key cities and capitals",
     rules: [
-      "Rounds last 30 seconds; you get up to 3 orders per round. Orders resolve simultaneously and deterministically.",
-      "You may only attack neighbouring states; reinforcements travel through connected friendly land.",
-      "No player attacks in rounds 1–3. Each attacker removes one defender; defenders get +20% strength. Reinforcements resolve first, then armies crossing the same border, largest first.",
-      "Capitals are worth +4 and cut-off states +0. Losing a capital moves it to your strongest state. Trades: one offer per player per round.",
-      "Hold 3 of the 5 key cities for 3 consecutive rounds to win. After round 25, most key cities wins."
+      "Each round lasts 30 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in.",
+      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
+      "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
+      "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
+      "Growth at the end of every round: your capital +4, every state connected to your capital through friendly land +2, cut-off states +0, all capped at 30 troops. Losing your capital moves it to your strongest remaining state.",
+      "Key cities: USA, Brazil, UK, Russia and China are marked with a gold diamond. Hold 3 of the 5 for 3 consecutive rounds to win instantly. If nobody has won by the end of round 25, most key cities wins, then most states, then most troops — otherwise it's a draw.",
+      "Trades: one offer per player per round; accepted trades happen immediately (a traded-away capital moves to the strongest kept state). Orders are re-checked when the round resolves, so orders for states you no longer own are dropped. The last side standing also wins."
     ]
   },
   shadow: {
@@ -1883,7 +1885,9 @@ const protectionLeft = () => Math.max(0, gameStartAt + PROTECTION_MS - Date.now(
   document.head.appendChild(st);
   const pill = document.createElement("div"); pill.id = "protPill"; document.body.appendChild(pill);
   setInterval(() => {
-    const left = protectionLeft(), inGame = gameDiv.style.display === "flex" && roomId && !surrendered;
+    // Rapid only: planned-orders modes (Mastermind, ...) use their own round panel instead
+    const left = protectionLeft(), inGame = gameDiv.style.display === "flex" && roomId && !surrendered && (!state || state.gameMode === "rapid" || !state.gameMode);
+    if (!inGame && pill.style.display !== "none") { pill.style.display = "none"; return; }
     if (inGame && left > 0) { pill.style.display = "block"; pill.textContent = `⚡ Troops x${EARLY_BOOST.mult} · 🛡️ Expand into empty states — player attacks unlock in ${Math.floor(left / 60000)}:${String(Math.ceil(left / 1000) % 60).padStart(2, "0")}`; }
     else if (pill.style.display !== "none") {
       if (inGame && gameStartAt && Date.now() - gameStartAt < PROTECTION_MS + 3000) { pill.style.display = "block"; pill.textContent = "⚔️ Player attacks are now open!"; }
@@ -1939,6 +1943,7 @@ socket.on("matchFound", (data) => {
   session = newSession();
   startFxLoop();
   if (isSoloGame) ChatUI.stop(); else ChatUI.start();
+  if (window.__plannedOnMatch) window.__plannedOnMatch(data);
   if (data.rulesFlow) {
     // Rules screen first: the game clock only starts once everyone is ready
     // (or the 20s rules timer runs out) - the server announces this with rulesBegin.
@@ -1957,6 +1962,7 @@ socket.on("rulesBegin", (payload) => {
   hideRules();
   gameStartAt = (payload && payload.startedAt) || Date.now();
   if (session) session.t0 = Date.now();
+  if (window.__plannedOnBegin) window.__plannedOnBegin(payload);
 });
 
 socket.on("waiting", (info) => {
@@ -1974,6 +1980,7 @@ socket.on("gameState", (newState) => {
   if (window.TradeSync) TradeSync.apply(state);   // overlay accepted trades on server ownership
   trackHistory(prev, state);
   detectCaptures(prev, state);
+  if (window.__plannedOnState) window.__plannedOnState(newState);
   draw();
 });
 
@@ -1994,17 +2001,32 @@ socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
   spawnMoveAnimation(from, to, amount, owner, duration);
 });
 
-socket.on("gameOver", ({ winners, names, teamMode }) => {
+socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
   gamePhase = "over";
   hideRules();
+  if (window.__plannedOnOver) window.__plannedOnOver();
   if (surrendered && !spectating) return;   // already showed the surrender result
   banner.style.display = "block";
-  const didWin = !surrendered && Array.isArray(winners) && winners.includes(myId);
-  if (didWin) SFX.win(); else SFX.lose();
+  const isDraw = reason === "draw" || (Array.isArray(winners) && winners.length === 0);
+  const didWin = !surrendered && !isDraw && Array.isArray(winners) && winners.includes(myId);
+  if (isDraw) { /* neutral draw sting: reuse select sound */ SFX.select(); }
+  else if (didWin) SFX.win(); else SFX.lose();
   const winnerNames = (names && names.length) ? names.join(", ") : "An opponent";
-  bannerText.textContent = didWin
-    ? (teamMode ? "🏆 Your team conquered the map!" : "🏆 You conquered the map!")
-    : (teamMode ? `Team ${winnerNames} won the game.` : `${winnerNames} won the game.`);
+  if (isDraw) {
+    bannerText.textContent = round ? `🤝 Draw — round ${round} ended level.` : "🤝 Draw — nobody broke the tie.";
+  } else if (reason === "key_cities") {
+    bannerText.textContent = didWin
+      ? (teamMode ? "🏆 Your team holds the key cities!" : "🏆 You held 3 key cities for 3 rounds in a row!")
+      : (teamMode ? `Team ${winnerNames} held 3 key cities for 3 rounds.` : `${winnerNames} held 3 key cities for 3 rounds in a row.`);
+  } else if (reason === "round_limit") {
+    bannerText.textContent = didWin
+      ? (teamMode ? "🏆 Your team wins the round-25 tiebreak!" : "🏆 You win the round-25 tiebreak!")
+      : (teamMode ? `Team ${winnerNames} won the round-25 tiebreak.` : `${winnerNames} won the round-25 tiebreak.`);
+  } else {
+    bannerText.textContent = didWin
+      ? (teamMode ? "🏆 Your team conquered the map!" : "🏆 You conquered the map!")
+      : (teamMode ? `Team ${winnerNames} won the game.` : `${winnerNames} won the game.`);
+  }
   if (surrendered) return;   // spectator: loss already recorded when surrendering
   recordGameResult(didWin).then(() => {
     if (currentProfile) profileStats.textContent = `${currentProfile.wins} wins / ${currentProfile.gamesPlayed} games`;
@@ -3211,6 +3233,7 @@ function drawCellFx(cells, total, validTargets) {
   });
 
   drawLabels(cells, total, lite);
+  if (window.__drawPlannedOverlay) window.__drawPlannedOverlay(cells, total, lite);   // capitals, key cities, queued order arrows
 }
 
 const ATTACK_COOLDOWN = 7000;   // ms each of your territories must reload after attacking an enemy
@@ -3346,7 +3369,7 @@ function drawFrame() {
   // counts as a valid (highlightable) attack/reinforce target.
   const validTargets =
     selected !== null
-      ? Array.from({ length: total }, (_, i) => i).filter((i) => i !== selected)
+      ? (window.__plannedValidTargets ? window.__plannedValidTargets(selected) : Array.from({ length: total }, (_, i) => i).filter((i) => i !== selected))
       : [];
 
   if (hasVoronoi) {
@@ -3518,6 +3541,9 @@ canvas.addEventListener("click", (e) => {
   const id = nearestTerritory((e.offsetX - V.x) / V.k, (e.offsetY - V.y) / V.k);
   if (id === null) return;
   infoId = id; syncStateInfo(true);      // any tap shows name, owner and troop count
+
+  // Planned-orders modes (Mastermind, ...) use their own tap → order-queue flow.
+  if (window.__plannedTap && window.__plannedTap(id)) return;
 
   if (selected === null) {
     const canSrc = state.owners[id] === myId;
@@ -4307,12 +4333,15 @@ function releaseMyStates(st) {
     const def = Math.min(max, Math.max(1, Math.floor(state.troops[from] * 0.7)));
     let amount = def;
     const verb = friendly ? "Reinforce" : "Attack";
+    const plannedPick = !!(window.__isPlannedMode && window.__isPlannedMode());
+    const goLabel = plannedPick ? (friendly ? "＋ Add Reinforce Order" : "＋ Add Attack Order") : (friendly ? "Send" : "Attack!");
+    const subLabel = plannedPick ? "How many troops should this order commit?" : "How many troops to send?";
     modal.innerHTML = `<div class="box">
       <h3>${verb}: ${state.countries[from].name} → ${state.countries[to].name}</h3>
-      <div class="sub">How many troops to send?</div>
+      <div class="sub">${subLabel}</div>
       <div class="big"><span id="sndVal">${amount}</span> <small>/ ${max} available</small></div>
       <div class="chips"><button type="button" data-p="0.25">25%</button><button type="button" data-p="0.5">50%</button><button type="button" data-p="0.75">75%</button><button type="button" data-p="1">Max</button></div>
-      <div class="row"><button class="cancel" id="sndCancel" type="button">Cancel</button><button id="sndGo" type="button">${friendly ? "Send" : "Attack!"}</button></div></div>`;
+      <div class="row"><button class="cancel" id="sndCancel" type="button">Cancel</button><button id="sndGo" type="button">${goLabel}</button></div></div>`;
     modal.style.display = "flex";
     const val = modal.querySelector("#sndVal"), chipBtns = [...modal.querySelectorAll(".chips button")];
     const setAmount = (n) => {
@@ -4326,7 +4355,10 @@ function releaseMyStates(st) {
     modal.onclick = (e) => { if (e.target === modal) close(); };
     modal.querySelector("#sndGo").onclick = () => {
       const c = ctxSend; if (!c) return;
+      const picked = amount;
       close();
+      // Planned-orders modes: queue the order locally (it is sent to the server as a pending order)
+      if (window.__plannedPickerGo && window.__plannedPickerGo(c, picked, max)) return;
       if (surrendered || !state || state.owners[c.from] !== myId) { selected = null; draw(); return; }   // lost the state meanwhile
       const amt = Math.min(amount, maxFor(c.from));
       if (amt < 1) { SFX.denied(); return; }
@@ -4347,6 +4379,584 @@ function releaseMyStates(st) {
     if (e.key === "Escape") close(); else if (e.key === "Enter") { const g = modal.querySelector("#sndGo"); if (g) g.click(); }
   });
   setInterval(() => { if (modal.style.display === "flex" && (surrendered || !roomId || gameDiv.style.display !== "flex")) close(); }, 500);
+})();
+</script>
+<script>
+// ================= PLANNED-ORDERS MODES (Mastermind) =================
+// Rounds with hidden simultaneous orders: an order queue panel with round
+// timer + lock-in button, the tap → target → amount → "Add Order" flow, map
+// overlays (capitals ★, key cities ◆, queued order arrows) and a short
+// round-result summary. Rapid is untouched: every hook below is a no-op
+// unless the current game came from a planned-orders mode (state.planned).
+(function () {
+  const plannedOf = (st) => (st && st.planned && st.gameMode !== "rapid") ? st.planned : null;
+  const isPlanned = () => !!plannedOf(state);
+
+  let pOrders = [];          // my queued orders for the current round
+  let pRound = 0;            // round pOrders belong to
+  let pLocked = false;       // locked in for this round (server confirmed)
+  let pLockedBy = [];        // players (ids) the server says are locked in
+  let pLockedTry = false;    // lock request in flight
+  let pCollapsed = false;
+  let pFlash = null;         // { until, title, lines: [[kind, text]] }
+  let pLastState = null;
+  let pInfo = { round: 1, maxRounds: 25, maxOrders: 3, endsAt: 0, skew: 0, keyCities: [], capitals: {}, keyHold: {}, protectionRounds: 3 };
+
+  // ---------- styles ----------
+  const st = document.createElement("style");
+  st.textContent = `
+  #ordersPanel { position:fixed; z-index:28; right:10px; top:100px; width:236px; display:none; overflow:hidden;
+    font-family:'Inter',sans-serif; color:var(--parchment); text-align:left;
+    background:linear-gradient(180deg, rgba(22,28,41,.97), rgba(12,16,24,.97));
+    border:1px solid rgba(212,169,74,.45); border-radius:12px; box-shadow:0 14px 38px rgba(0,0,0,.55); }
+  #ordersPanel .opHead { display:flex; align-items:center; gap:6px; padding:7px 8px 7px 10px; background:rgba(212,169,74,.08); }
+  #ordersPanel .opRound { flex:1 1 auto; min-width:0; font-size:10px; letter-spacing:.7px; text-transform:uppercase; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #ordersPanel .opRound b { font-family:'Cinzel',serif; font-size:14.5px; color:var(--gold-bright); letter-spacing:.4px; }
+  #ordersPanel .opTimer { flex:0 0 auto; font:800 14.5px 'Inter',sans-serif; font-variant-numeric:tabular-nums; color:#fff6dc; padding:2px 8px; border-radius:999px;
+    background:rgba(255,255,255,.07); border:1px solid rgba(242,201,107,.4); min-width:52px; text-align:center; }
+  #ordersPanel .opTimer.urgent { color:#ffd6cc; border-color:rgba(255,120,100,.75); background:rgba(255,80,60,.18); }
+  #ordersPanel .opTimer.wait { color:var(--muted); border-color:rgba(255,255,255,.14); }
+  #opToggle { flex:0 0 auto; width:28px; height:28px; min-height:0; padding:0; margin:0; border-radius:8px; letter-spacing:0; font-size:12px; line-height:1;
+    display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.15); color:var(--parchment); }
+  #ordersPanel .opBody { padding:8px 9px 9px; display:flex; flex-direction:column; gap:6px; }
+  #ordersPanel.collapsed .opBody { display:none; }
+  #ordersPanel .opHold { font-size:10.5px; line-height:1.45; color:var(--muted); }
+  #ordersPanel .opHold b { color:var(--gold-bright); font-weight:700; }
+  #ordersPanel .opHold .warn { color:#ffb3a8; }
+  #ordersPanel .opList { display:flex; flex-direction:column; gap:4px; max-height:166px; overflow-y:auto; }
+  #ordersPanel .opEmpty { font-size:10.5px; color:var(--muted); line-height:1.4; padding:7px 8px; border:1px dashed rgba(212,169,74,.32); border-radius:8px; text-align:center; }
+  #ordersPanel .opItem { display:flex; align-items:center; gap:5px; font-size:11.5px; padding:4px 5px 4px 7px; border-radius:8px; background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.08); }
+  #ordersPanel .opItem .opType { flex:0 0 auto; font-size:8.5px; font-weight:800; letter-spacing:.5px; text-transform:uppercase; padding:1px 5px; border-radius:5px; }
+  #ordersPanel .opItem.atk .opType { background:rgba(255,96,80,.2); color:#ffb3a8; border:1px solid rgba(255,96,80,.45); }
+  #ordersPanel .opItem.rei .opType { background:rgba(110,200,255,.16); color:#bfe6ff; border:1px solid rgba(110,200,255,.4); }
+  #ordersPanel .opItem .opTxt { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #ordersPanel .opItem .opTxt b { color:#fff6dc; }
+  #ordersPanel .opItem .opDel { flex:0 0 auto; width:22px; height:22px; min-height:0; padding:0; margin:0; border-radius:6px; font-size:11px; line-height:1; letter-spacing:0;
+    background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.15); color:var(--muted); }
+  #ordersPanel .opStatus { font-size:10.5px; color:var(--muted); line-height:1.35; min-height:14px; }
+  #ordersPanel .opStatus.locked { color:var(--gold-bright); }
+  #ordersPanel .opActions { display:flex; gap:6px; }
+  #ordersPanel .opActions button { flex:1 1 0; min-height:36px; padding:7px 4px; margin:0; font-size:11.5px; letter-spacing:0; border-radius:9px; }
+  #opClear { background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); }
+  #opLock { flex:1.5 1 0 !important; background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; border:1px solid rgba(255,255,255,.5); font-weight:800; }
+  #ordersPanel .opActions button:disabled { opacity:.42; filter:none; }
+  #roundFlash { position:fixed; z-index:60; left:50%; top:98px; transform:translateX(-50%) translateY(-8px); width:min(92vw, 430px); display:none; pointer-events:none;
+    padding:10px 12px 11px; border-radius:12px; text-align:left; font-family:'Inter',sans-serif;
+    background:linear-gradient(180deg, rgba(24,30,44,.97), rgba(13,17,26,.97)); border:1px solid rgba(242,201,107,.5); box-shadow:0 14px 40px rgba(0,0,0,.6); }
+  #roundFlash.show { display:block; }
+  #roundFlash h4 { font-family:'Cinzel',serif; font-size:12px; letter-spacing:.8px; color:var(--gold-bright); margin-bottom:4px; text-transform:uppercase; text-align:center; }
+  #roundFlash ul { margin:0; padding-left:17px; display:flex; flex-direction:column; gap:2px; font-size:11.5px; line-height:1.42; color:var(--parchment); }
+  #roundFlash li.good::marker { color:#7fe0a0; } #roundFlash li.bad::marker { color:#ff8d7a; } #roundFlash li.info::marker { color:var(--gold); }
+  @media (max-width:700px) {
+    #ordersPanel { left:6px; right:6px; top:auto; bottom:calc(58px + env(safe-area-inset-bottom)); width:auto; }
+    #ordersPanel .opList { max-height:96px; }
+    body.planned-mode #stateInfo { bottom:calc(132px + env(safe-area-inset-bottom)); }
+    #roundFlash { top:88px; }
+  }`;
+  document.head.appendChild(st);
+
+  // ---------- DOM ----------
+  const panel = document.createElement("div");
+  panel.id = "ordersPanel";
+  panel.innerHTML = `<div class="opHead">
+      <div class="opRound">Round <b id="opRound">1</b><small id="opMax">/25</small></div>
+      <div class="opTimer wait" id="opTimer">—</div>
+      <button id="opToggle" type="button" aria-label="Show or hide orders" aria-expanded="true">▾</button>
+    </div>
+    <div class="opBody">
+      <div class="opHold" id="opHold"></div>
+      <div class="opList" id="opList"></div>
+      <div class="opStatus" id="opStatus"></div>
+      <div class="opActions">
+        <button id="opClear" type="button">Clear</button>
+        <button id="opLock" type="button">🔒 Lock In</button>
+      </div>
+    </div>`;
+  document.body.appendChild(panel);
+  const flash = document.createElement("div");
+  flash.id = "roundFlash"; flash.setAttribute("role", "status");
+  document.body.appendChild(flash);
+  const $ = (id) => panel.querySelector("#" + id);
+  const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const cname = (id) => (state && state.countries && state.countries[id] && state.countries[id].name) || ("#" + id);
+  const pnameOf = (pid) => { const n = state && state.players && state.players[pid] && state.players[pid].name; return n ? String(n) : "Unknown"; };
+  function sideKeyOf(pid) {
+    const p = state && state.players && state.players[pid];
+    if (!p) return String(pid);
+    return (state.mode === "teams" && p.team !== undefined && p.team !== null) ? "t" + p.team : String(pid);
+  }
+  function sideNames(side, ids) {
+    const list = (ids && ids.length ? ids : [side]).map((pid) => pnameOf(pid));
+    return list.join(" & ");
+  }
+  function isFriendly(owner) {
+    if (!owner) return false;
+    if (owner === myId) return true;
+    if (!state || state.mode !== "teams") return false;
+    const a = state.players[myId], b = state.players[owner];
+    return !!(a && b && a.team === b.team);
+  }
+  // friendly states reachable from `from` through connected friendly land
+  function friendlyReachable(from, to) {
+    if (from === to || !isFriendly(state.owners[to])) return false;
+    const seen = new Set([from]), q = [from];
+    while (q.length) {
+      const u = q.shift();
+      for (const v of state.adjacency[u] || []) {
+        if (seen.has(v) || !isFriendly(state.owners[v])) continue;
+        if (v === to) return true;
+        seen.add(v); q.push(v);
+      }
+    }
+    return false;
+  }
+  // Can `from` give an order targeting `to` right now? -> { ok, type, message }
+  function targetCheck(from, to) {
+    if (!isPlanned() || from === null || from === undefined) return { ok: false };
+    if (from === to) return { ok: false, message: "Pick a different state as the target." };
+    if (state.owners[from] !== myId) return { ok: false, message: "You can only give orders to your own states." };
+    if ((state.troops[from] || 0) - 1 < 1) return { ok: false, message: `${cname(from)} needs at least 2 troops to give an order.` };
+    const tOwner = state.owners[to];
+    const round = pInfo.round || 1;
+    if (isFriendly(tOwner)) {
+      if (!friendlyReachable(from, to)) return { ok: false, message: `Reinforcements can only reach ${cname(to)} through connected friendly land.` };
+      return { ok: true, type: "reinforce" };
+    }
+    if (!(state.adjacency[from] || []).includes(to)) return { ok: false, message: "Attacks can only target a neighbouring state." };
+    if (tOwner && round <= (pInfo.protectionRounds || 3)) return { ok: false, message: `🛡️ No attacks on other players in rounds 1–${pInfo.protectionRounds || 3} — expand into neutral states first.` };
+    return { ok: true, type: "attack" };
+  }
+  window.__isPlannedMode = isPlanned;
+
+  // ---------- drawing hooks ----------
+  window.__plannedValidTargets = function (from) {
+    if (!isPlanned()) return Array.from({ length: state.countries.length }, (_, i) => i).filter((i) => i !== from);
+    const out = [];
+    for (let i = 0; i < state.countries.length; i++) if (i !== from && targetCheck(from, i).ok) out.push(i);
+    return out;
+  };
+
+  window.__drawPlannedOverlay = function (cells, total, lite) {
+    if (!isPlanned() || !state.planned) return;
+    const u = 1 / V.k, now = performance.now();
+    const keySet = new Set(pInfo.keyCities || []);
+    const capOwner = {};
+    Object.keys(pInfo.capitals || {}).forEach((pid) => { capOwner[pInfo.capitals[pid]] = pid; });
+    // queued orders (mine only - opponents' orders stay hidden until resolution)
+    pOrders.forEach((o) => {
+      if (o.from === undefined || o.to === undefined || !state.countries[o.from] || !state.countries[o.to]) return;
+      const a = territoryPos(o.from), b = territoryPos(o.to);
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len, px = -uy, py = ux;
+      const off = (lite ? 17 : 14) * u;
+      const sx = a.x + ux * off, sy = a.y + uy * off;
+      let ex = b.x - ux * off, ey = b.y - uy * off;
+      // curved lines for opposite orders between the same pair (can't happen for one player, but keeps arrows readable)
+      const col = o.type === "attack" ? "#ff8a7a" : "#8fdcff";
+      ctx.save();
+      ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(4,8,14,.9)"; ctx.lineWidth = 7 * u;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+      const pulse = 0.75 + 0.25 * Math.sin(now / 220);
+      ctx.strokeStyle = col; ctx.lineWidth = 3.4 * u; ctx.globalAlpha = pLocked ? 1 : pulse;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.globalAlpha = 1;
+      // arrowhead
+      const hw = 8.5 * u, hl = 12 * u;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(ex + ux * hl, ey + uy * hl);
+      ctx.lineTo(ex + px * hw, ey + py * hw);
+      ctx.lineTo(ex - px * hw, ey - py * hw);
+      ctx.closePath(); ctx.fill();
+      // amount bubble at the midpoint
+      const mx = (sx + ex) / 2, my = (sy + ey) / 2;
+      const txt = (o.type === "attack" ? "⚔ " : "＋ ") + o.amount;
+      const fs = 12 * u;
+      ctx.font = `800 ${fs}px Inter, Arial, sans-serif`;
+      const tw = ctx.measureText(txt).width;
+      const bw = tw + 14 * u, bh = 20 * u;
+      pill(mx, my, bw, bh);
+      ctx.fillStyle = "rgba(8,12,20,.95)"; ctx.fill();
+      ctx.lineWidth = 1.5 * u; ctx.strokeStyle = col; ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(txt, mx, my + 0.5 * u);
+      ctx.restore();
+    });
+    // capitals (★, player colour) and key cities (◆, gold)
+    for (let id = 0; id < total; id++) {
+      const isKey = keySet.has(id);
+      const capPid = capOwner[id];
+      if (!isKey && capPid === undefined) continue;
+      const { x, y } = territoryPos(id);
+      const dyBadge = (lite ? 22 : 17) * u;
+      ctx.save();
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      if (capPid !== undefined) {
+        // capital: gold star with dark outline + owner-colour ring, top-left of the badge
+        const cx = x - 13 * u, cy = y + 2 * u - dyBadge;
+        ctx.beginPath(); ctx.arc(cx, cy, 8.2 * u, 0, 6.283);
+        ctx.fillStyle = "rgba(8,12,20,.92)"; ctx.fill();
+        ctx.lineWidth = 2 * u; ctx.strokeStyle = (state.players[capPid] && state.players[capPid].color) || "#f2c96b"; ctx.stroke();
+        drawStarShape(ctx, cx, cy + 0.4 * u, 5.2 * u, "#ffd76a");
+      }
+      if (isKey) {
+        // key city: gold diamond, top-right of the badge
+        const cx = x + 13 * u, cy = y + 2 * u - dyBadge, r = 6.6 * u;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r * 0.82, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r * 0.82, cy); ctx.closePath();
+        ctx.fillStyle = "#ffe08a"; ctx.fill();
+        ctx.lineWidth = 1.8 * u; ctx.strokeStyle = "rgba(8,12,20,.95)"; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx, cy - r * 0.45); ctx.lineTo(cx + r * 0.36, cy); ctx.lineTo(cx, cy + r * 0.45); ctx.lineTo(cx - r * 0.36, cy); ctx.closePath();
+        ctx.fillStyle = "rgba(120,80,10,.85)"; ctx.fill();
+      }
+      ctx.restore();
+    }
+  };
+
+  // ---------- panel rendering ----------
+  function setPanelVisible(show) {
+    panel.style.display = show ? "block" : "none";
+    document.body.classList.toggle("planned-mode", !!show);
+    if (!show) { flash.classList.remove("show"); flash.innerHTML = ""; pFlash = null; }
+  }
+  function applyCollapsed() {
+    panel.classList.toggle("collapsed", pCollapsed);
+    $("opToggle").textContent = pCollapsed ? "▸" : "▾";
+    $("opToggle").setAttribute("aria-expanded", pCollapsed ? "false" : "true");
+  }
+  function myRemaining(pid) {   // troops a state can commit right now
+    return Math.max(0, ((state.troops[pid] || 0) || 0) - 1);
+  }
+  function renderPanel() {
+    if (!isPlanned() || !state.planned || gameDiv.style.display !== "flex") { setPanelVisible(false); return; }
+    const p = state.planned;
+    if (panel.style.display !== "block") setPanelVisible(true);
+    const playing = gamePhase === "play" && !surrendered && !(state.players[myId] && state.players[myId].alive === false);
+    const active = playing && !!p.roundEndsAt && !pLocked;
+    $("opRound").textContent = p.round;
+    $("opMax").textContent = "/" + p.maxRounds;
+    // key cities + streak
+    const keySet = new Set(pInfo.keyCities || []);
+    const mine = Object.keys(state.owners).filter((c) => state.owners[c] === myId);
+    const myKeys = mine.filter((c) => keySet.has(Number(c))).length;
+    const mySide = sideKeyOf(myId);
+    const kh = p.keyHold || {};
+    const streak = (kh[mySide] && kh[mySide].streak) || 0;
+    let hold = `🏛️ Key cities <b>${myKeys}/5</b> · streak <b>${streak}/3</b>`;
+    if (myKeys >= 3 && p.round <= p.maxRounds) hold += ` — hold ${Math.max(1, 3 - streak)} more round${3 - streak === 1 ? "" : "s"} to win!`;
+    else hold += " — 3 of 5 wins after 3 rounds";
+    // warn about a rival's streak
+    Object.keys(kh).forEach((side) => {
+      if (side === mySide || !kh[side] || kh[side].streak < 1) return;
+      if (kh[side].streak >= 2) hold += `<br><span class="warn">⚠️ ${escHtml(sideNames(side, (p.lastResult && p.lastResult.scores && p.lastResult.scores[side] && p.lastResult.scores[side].players) || []))} has a ${kh[side].streak}-round streak (${kh[side].keyCities} key cities)!</span>`;
+    });
+    $("opHold").innerHTML = hold;
+    // orders list
+    const list = $("opList");
+    if (!pOrders.length) {
+      list.innerHTML = `<div class="opEmpty">${playing ? (pLocked ? "No orders — you pass this round." : "No orders yet. Tap one of your states, then a target.") : "Waiting for the round to start…"}</div>`;
+    } else {
+      list.innerHTML = pOrders.map((o, i) => {
+        const cls = o.type === "attack" ? "atk" : "rei";
+        const tag = o.type === "attack" ? "⚔ Atk" : "＋ Rei";
+        return `<div class="opItem ${cls}"><span class="opType">${tag}</span><span class="opTxt"><b>${escHtml(cname(o.from))}</b> → ${escHtml(cname(o.to))} · <b>${o.amount}</b></span>${active ? `<button class="opDel" type="button" data-i="${i}" aria-label="Remove order">✕</button>` : ""}</div>`;
+      }).join("");
+    }
+    // status line
+    const stEl = $("opStatus");
+    const humans = Object.values(state.players || {}).filter((pl) => !pl.isBot && pl.alive !== false);
+    if (!playing) {
+      stEl.className = "opStatus";
+      stEl.textContent = surrendered ? "You surrendered — spectating." : (gamePhase === "rules" ? "Read the rules, then press Let's Play." : (gamePhase === "over" ? "Match finished." : "Waiting…"));
+    } else if (pLocked) {
+      stEl.className = "opStatus locked";
+      stEl.textContent = `🔒 Orders locked in — resolving…`;
+    } else {
+      const nLocked = humans.filter((pl) => pLockedBy.includes(pl.id)).length;
+      stEl.className = "opStatus";
+      stEl.textContent = `Orders ${pOrders.length}/${p.maxOrders}${pOrders.length >= p.maxOrders ? " (full)" : ""} · ${nLocked}/${humans.length} player${humans.length === 1 ? "" : "s"} locked in${humans.length === 1 ? " — lock in to resolve now" : ""}`;
+    }
+    // buttons
+    const clearBtn = $("opClear"), lockBtn = $("opLock");
+    clearBtn.disabled = !active || !pOrders.length || pLockedTry;
+    lockBtn.disabled = !playing || pLocked || pLockedTry || !p.roundEndsAt;
+    lockBtn.textContent = pLocked ? "🔒 Locked" : (pLockedTry ? "Locking…" : (pOrders.length ? "🔒 Lock In" : "⏭ Pass & Lock In"));
+    applyCollapsed();
+  }
+  function updateTimer() {
+    const t = $("opTimer");
+    if (!isPlanned() || gamePhase !== "play" || !pInfo.endsAt || surrendered || gamePhase === "over") {
+      t.classList.add("wait"); t.classList.remove("urgent");
+      t.textContent = isPlanned() && gamePhase === "play" ? "—" : "—";
+      return;
+    }
+    const left = Math.max(0, pInfo.endsAt - (Date.now() + pInfo.skew));
+    const secs = Math.ceil(left / 1000);
+    t.classList.remove("wait");
+    t.classList.toggle("urgent", left <= 5000);
+    t.textContent = left <= 0 ? "0:00" : Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+  }
+
+  // ---------- order queue ----------
+  function syncOrders() {
+    if (!socket || !roomId || !isPlanned()) return;
+    socket.emit("submitOrders", { roomId, orders: pOrders.map((o) => ({ type: o.type, from: o.from, to: o.to, amount: o.amount })), lock: false });
+  }
+  function flashNote(text) {
+    if (typeof turnInfo !== "undefined") turnInfo.textContent = text;
+  }
+  function addOrder(from, to, amount) {
+    const chk = targetCheck(from, to);
+    if (!chk.ok) { SFX.denied(); flashNote("⚠️ " + (chk.message || "That order is not possible.")); return false; }
+    if (pLocked) { SFX.denied(); flashNote("🔒 Orders are locked in for this round."); return false; }
+    if (pOrders.some((o) => o.from === from)) { SFX.denied(); flashNote(`⚠️ ${cname(from)} already has an order this round — remove it first.`); return false; }
+    const maxOrders = (state.planned && state.planned.maxOrders) || 3;
+    if (pOrders.length >= maxOrders) { SFX.denied(); flashNote(`⚠️ You can give at most ${maxOrders} orders per round — remove one first.`); return false; }
+    const amt = Math.max(1, Math.min(Math.floor(amount), (state.troops[from] || 0) - 1));
+    if (amt < 1) { SFX.denied(); flashNote(`${cname(from)} needs at least 2 troops to send any.`); return false; }
+    pOrders.push({ type: chk.type, from, to, amount: amt });
+    selected = null;
+    SFX.select();
+    flashNote(`Order added: ${chk.type === "attack" ? "attack" : "reinforce"} ${cname(from)} → ${cname(to)} with ${amt} troops · ${pOrders.length}/${maxOrders} orders`);
+    syncOrders();
+    renderPanel(); draw();
+    return true;
+  }
+  function removeOrder(i) {
+    if (pLocked) return;
+    if (i < 0 || i >= pOrders.length) return;
+    const o = pOrders.splice(i, 1)[0];
+    SFX.click();
+    flashNote(`Order removed: ${cname(o.from)} → ${cname(o.to)}`);
+    syncOrders(); renderPanel(); draw();
+  }
+  // Picker "Add Order" → queue the order (returns true = handled, Rapid code must not run)
+  window.__plannedPickerGo = function (c, amount) {
+    if (!isPlanned()) return false;
+    addOrder(c.from, c.to, amount);
+    return true;
+  };
+  // Canvas tap in planned mode (returns true = handled here, Rapid tap logic must not run)
+  window.__plannedTap = function (id) {
+    if (!isPlanned()) return false;
+    if (gamePhase !== "play") { if (gamePhase === "rules") flashNote("Read the rules, then press Let's Play."); return true; }
+    if (surrendered) return true;
+    if (pLocked) { SFX.denied(); flashNote("🔒 Orders are locked in — waiting for the round to resolve."); return true; }
+    if (state.players[myId] && state.players[myId].alive === false) return true;
+    if (selected === null) {
+      if (state.owners[id] !== myId) { SFX.denied(); flashNote("Tap one of your own states first to give it an order."); return true; }
+      if (pOrders.some((o) => o.from === id)) { SFX.denied(); flashNote(`⚠️ ${cname(id)} already has an order this round — remove it in the Orders panel to change it.`); return true; }
+      if ((state.troops[id] || 0) - 1 < 1) { SFX.denied(); flashNote(`${cname(id)} needs at least 2 troops to give an order.`); return true; }
+      selected = id; SFX.select();
+      flashNote(`Selected ${cname(id)} · tap a neighbour to attack, or a connected friendly state to reinforce`);
+      draw();
+      return true;
+    }
+    if (id === selected) { selected = null; flashNote("Selection cleared."); draw(); return true; }
+    const chk = targetCheck(selected, id);
+    if (!chk.ok) { SFX.denied(); flashNote("⚠️ " + (chk.message || "That order is not possible.")); return true; }
+    window.openSendPicker(selected, id, chk.type === "reinforce");
+    return true;
+  };
+
+  // ---------- lock in ----------
+  function lockIn() {
+    if (!isPlanned() || pLocked || pLockedTry || gamePhase !== "play" || !state.planned || !state.planned.roundEndsAt) return;
+    if (!socket || !roomId) return;
+    pLockedTry = true;
+    SFX.click();
+    socket.emit("submitOrders", { roomId, orders: pOrders.map((o) => ({ type: o.type, from: o.from, to: o.to, amount: o.amount })), lock: true });
+    renderPanel();
+  }
+  $("opLock").onclick = lockIn;
+  $("opClear").onclick = () => {
+    if (pLocked || !pOrders.length) return;
+    pOrders = []; selected = null;
+    SFX.click(); flashNote("Orders cleared.");
+    syncOrders(); renderPanel(); draw();
+  };
+  // list item ✕ (event delegation; innerHTML items are rebuilt on every render)
+  $("opList").addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest(".opDel") : null;
+    if (!b) return;
+    removeOrder(Number(b.dataset.i));
+  });
+  $("opToggle").onclick = () => { pCollapsed = !pCollapsed; SFX.click(); applyCollapsed(); };
+
+  // ---------- round result summary ----------
+  function winText(reason, mine) {
+    if (reason === "key_cities") return mine ? "you held 3 key cities for 3 rounds — victory!" : "key cities held for 3 rounds.";
+    if (reason === "round_limit") return mine ? "you win the round-25 tiebreak!" : "wins the round-25 tiebreak.";
+    if (reason === "draw") return "draw.";
+    return mine ? "last side standing — victory!" : "last side standing.";
+  }
+  function buildFlash(round, result) {
+    const lines = [];
+    const evs = (result && result.events) || [];
+    const mineCap = [], mineLost = [], mineRepel = [], mineHeld = [], mineReinf = [], mineClash = [];
+    evs.forEach((e) => {
+      if (e.t === "attack") {
+        if (e.owner === myId && e.outcome === "captured") mineCap.push(cname(e.to));
+        else if (e.owner === myId && e.outcome === "joined") mineCap.push(`${cname(e.to)} (joined)`);
+        else if (e.owner === myId && e.outcome === "repelled") mineRepel.push(`${cname(e.to)} (${e.amount} vs ${e.defenders})`);
+        if (e.prevOwner === myId && e.owner !== myId && (e.outcome === "captured" || e.outcome === "destroyed")) mineLost.push(`${cname(e.to)} → ${e.owner ? pnameOf(e.owner) : "nobody"}`);
+        else if (e.prevOwner === myId && e.owner !== myId && e.outcome === "repelled") mineHeld.push(cname(e.to));
+      } else if (e.t === "reinforce" && e.owner === myId) {
+        mineReinf.push(`${cname(e.from)} → ${cname(e.to)} (+${e.amount})`);
+      } else if (e.t === "clash" && (e.owners || []).includes(myId)) {
+        const i = e.owners.indexOf(myId), j = 1 - i;
+        mineClash.push(`vs ${pnameOf(e.owners[j])} at ${cname(e.from[i])} ⇄ ${cname(e.to[i])}: ${e.committed[i]} vs ${e.committed[j]} → ${e.survivors[i]} left`);
+      } else if (e.t === "eliminated") {
+        if (e.player === myId) lines.push(["bad", "☠️ You were eliminated."]);
+        else lines.push(["info", `${pnameOf(e.player)} was eliminated.`]);
+      } else if (e.t === "capital") {
+        if (e.player === myId) lines.push(["bad", `👑 Your capital fell — moved to ${cname(e.to)}.`]);
+        else lines.push(["info", `${pnameOf(e.player)}'s capital moved to ${cname(e.to)}.`]);
+      }
+    });
+    if (mineClash.length) lines.push(["info", `⚔ Border clash — ${mineClash.join(" · ")}`]);
+    if (mineReinf.length) lines.push(["good", `➕ Reinforced: ${mineReinf.join(", ")}`]);
+    if (mineCap.length) lines.push(["good", `🏴 Captured: ${mineCap.join(", ")}`]);
+    if (mineHeld.length) lines.push(["good", `🛡️ Held: ${mineHeld.join(", ")}`]);
+    if (mineRepel.length) lines.push(["bad", `↩️ Attack repelled at ${mineRepel.join(", ")}`]);
+    if (mineLost.length) lines.push(["bad", `💥 Lost: ${mineLost.join(", ")}`]);
+    // key-city standings
+    const kh = (result && result.keyHold) || {};
+    const mySide = sideKeyOf(myId);
+    if (kh[mySide]) {
+      const k = kh[mySide];
+      lines.push([k.streak >= 3 ? "good" : "info", `🏛️ Key cities: ${k.keyCities}/5 · streak ${k.streak}/3 · ${k.states} states · ${k.troops} troops`]);
+    }
+    Object.keys(kh).forEach((side) => {
+      if (side === mySide || !kh[side] || kh[side].streak < 1) return;
+      const ids = (result.scores && result.scores[side] && result.scores[side].players) || [];
+      lines.push([kh[side].streak >= 2 ? "bad" : "info", `⚠️ ${sideNames(side, ids)} holds ${kh[side].keyCities} key cities (streak ${kh[side].streak}/3)`]);
+    });
+    let title = `Round ${round} resolved`;
+    const w = result && result.winner;
+    if (w && w.reason === "draw") { lines.push(["info", "🤝 Round 25 ended level — the match is a draw."]); title = `Round ${round} — draw`; }
+    else if (w && w.side) {
+      const ids = (result.scores && result.scores[w.side] && result.scores[w.side].players) || [];
+      const mine = w.side === mySide;
+      if (w.reason === "key_cities") title = `Round ${round} — key cities held!`;
+      else if (w.reason === "round_limit") title = `Round ${round} — tiebreak`;
+      else title = `Round ${round} — last side standing`;
+      lines.push([mine ? "good" : "bad", mine ? `🏆 ${winText(w.reason, true)}` : `${sideNames(w.side, ids)} ${winText(w.reason, false)}`]);
+    }
+    return { title, lines };
+  }
+  function showFlash(round, result) {
+    const b = buildFlash(round, result);
+    pFlash = { until: Date.now() + 5500 };
+    flash.innerHTML = `<h4>${escHtml(b.title)}</h4>` + (b.lines.length ? `<ul>${b.lines.map(([k, t]) => `<li class="${k}">${escHtml(t)}</li>`).join("")}</ul>` : "");
+    flash.classList.add("show");
+    if (b.lines.some((l) => l[0] === "good")) SFX.capture();
+    else if (b.lines.some((l) => l[0] === "bad")) SFX.denied();
+    flashNote(`${b.title}: ${b.lines.length ? b.lines.map((l) => l[1]).join(" · ") : "next round starting…"}`);
+  }
+
+  // ---------- socket events ----------
+  if (socket) {
+    socket.on("ordersAccepted", (d) => {
+      if (!isPlanned() || !d) return;
+      pLockedTry = false;
+      if (d.round !== undefined && d.round !== pRound) return;
+      if (d.locked) { pLocked = true; SFX.select(); }
+      renderPanel();
+    });
+    socket.on("ordersRejected", (d) => {
+      if (!isPlanned()) return;
+      pLockedTry = false;
+      const msg = (d && d.message) || "That order was rejected.";
+      SFX.denied(); flashNote("⚠️ " + msg);
+      // keep client and server in sync: drop the most recent order (the usual cause is a changed board) and resubmit
+      if (!pLocked && pOrders.length) { pOrders.pop(); syncOrders(); }
+      renderPanel(); draw();
+    });
+    socket.on("ordersStatus", (d) => {
+      if (!isPlanned() || !d) return;
+      if (d.round !== undefined && d.round !== pRound) return;
+      pLockedBy = Array.isArray(d.locked) ? d.locked : [];
+      renderPanel();
+    });
+    socket.on("roundResolved", (d) => {
+      if (!isPlanned() || !d || !d.result) return;
+      showFlash(d.round, d.result);
+      renderPanel();
+    });
+  }
+
+  // ---------- hooks called from the main game script ----------
+  window.__plannedOnMatch = function (data) {
+    pOrders = []; pLocked = false; pLockedTry = false; pLockedBy = []; pRound = 0; pFlash = null; pLastState = null;
+    selected = null;
+    const ps = data && data.state && plannedOf(data.state);
+    pCollapsed = window.innerWidth < 700;
+    if (ps) {
+      pInfo = Object.assign(pInfo, {
+        round: ps.round, maxRounds: ps.maxRounds, maxOrders: ps.maxOrders, endsAt: ps.roundEndsAt || 0, skew: 0,
+        keyCities: ps.keyCities || [], capitals: ps.capitals || {}, keyHold: ps.keyHold || {}, protectionRounds: ps.protectionRounds || 3
+      });
+      pRound = ps.round || 1; pLockedBy = ps.locked || [];
+      setPanelVisible(true);
+      renderPanel();
+      if (typeof turnInfo !== "undefined") turnInfo.textContent = "Mastermind · read the rules, then press Let's Play";
+    } else {
+      setPanelVisible(false);
+    }
+  };
+  window.__plannedOnBegin = function () {
+    if (!isPlanned()) return;
+    pLocked = false; pLockedTry = false;
+    flashNote(`Round ${pInfo.round} — tap your state, then a target to queue an order. Lock in when ready!`);
+    renderPanel(); draw();
+  };
+  window.__plannedOnState = function (ns) {
+    const p = plannedOf(ns);
+    if (!p || gameDiv.style.display !== "flex") { if (!p) setPanelVisible(false); return; }
+    const roundChanged = p.round !== pRound;
+    pRound = p.round;
+    pInfo.round = p.round;
+    pInfo.maxRounds = p.maxRounds; pInfo.maxOrders = p.maxOrders;
+    pInfo.endsAt = p.roundEndsAt || 0;
+    pInfo.skew = (p.serverNow || Date.now()) - Date.now();
+    pInfo.keyCities = p.keyCities || []; pInfo.capitals = p.capitals || {}; pInfo.keyHold = p.keyHold || {};
+    pInfo.protectionRounds = p.protectionRounds || 3;
+    pLockedBy = Array.isArray(p.locked) ? p.locked : [];
+    if (roundChanged) { pOrders = []; pLocked = false; pLockedTry = false; selected = null; }
+    if (gamePhase === "play" && p.roundEndsAt && pLockedBy.includes(myId)) pLocked = true;
+    if (p.roundEndsAt && !roundChanged && !pLocked && pOrders.length) {
+      // board may have changed (e.g. an accepted trade): drop orders that are no longer legal
+      const before = pOrders.length;
+      pOrders = pOrders.filter((o) => { const c = targetCheck(o.from, o.to); o.type = c.ok ? c.type : o.type; return c.ok && o.amount <= Math.max(0, (ns.troops[o.from] || 0) - 1); });
+      if (pOrders.length !== before) { flashNote("⚠️ Some orders were removed because the board changed."); syncOrders(); }
+    }
+    setPanelVisible(true);
+    renderPanel();
+  };
+  window.__plannedOnOver = function () {
+    if (!isPlanned()) return;
+    pLockedTry = false;
+    renderPanel();
+  };
+
+  // ---------- 5×/second ticker: timer, flash timeout, panel visibility ----------
+  setInterval(() => {
+    const inGame = gameDiv.style.display === "flex" && !!roomId;
+    if (!inGame || !isPlanned()) {
+      if (panel.style.display !== "none") setPanelVisible(false);
+      return;
+    }
+    if (panel.style.display !== "block") setPanelVisible(true);
+    updateTimer();
+    if (pFlash && Date.now() > pFlash.until) { pFlash = null; flash.classList.remove("show"); flash.innerHTML = ""; }
+    // keep lock button label fresh when the server reports a new lock count
+    const lockBtn = $("opLock");
+    const playing = gamePhase === "play" && !surrendered && !!state.planned.roundEndsAt;
+    const wantDisabled = !playing || pLocked || pLockedTry;
+    if (lockBtn.disabled !== wantDisabled) renderPanel();
+  }, 200);
 })();
 </script>
 </body>

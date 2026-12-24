@@ -16,6 +16,7 @@ const MAX_TROOPS = 999;
 const MAX_PLAYERS = 6;          // room capacity
 const QUICK_MATCH_WAIT_MS = Number(process.env.QUICK_MATCH_WAIT_MS) > 0 ? Number(process.env.QUICK_MATCH_WAIT_MS) : 30000;   // after this long waiting, offer "keep waiting" or "add bots" (never auto-add bots)
 const RULES_WAIT_MS = Number(process.env.RULES_WAIT_MS) > 0 ? Number(process.env.RULES_WAIT_MS) : 20000;         // max time players may read the rules screen before round 1 starts
+const MASTERMIND_ROUND_MS = Number(process.env.MASTERMIND_ROUND_MS) > 0 ? Number(process.env.MASTERMIND_ROUND_MS) : 30000;   // planned-order round length (Mastermind: 30 s)
 const TRADE_TTL_MS = 25000;
 
 // ---- Troop travel time ----
@@ -41,7 +42,7 @@ const COUNTRY_COUNTS = [18, 24, 30, 36];
 // mode the server does not yet implement.
 const GAME_MODES = {
   rapid:      { name: "Rapid",      available: true },
-  mastermind: { name: "Mastermind", available: false },
+  mastermind: { name: "Mastermind", available: true },
   shadow:     { name: "Shadow War", available: false },
   diplomacy:  { name: "Diplomacy",  available: false }
 };
@@ -368,12 +369,13 @@ function createGame(roomId, humanSockets, settings, botCount) {
     rulesReady: new Set(),
     rulesTimer: null
   };
+  if (isPlannedMode(settings.gameMode)) initPlannedGame(game);
   rooms[roomId] = game;
   return game;
 }
 
 function serializeState(game) {
-  return {
+  const out = {
     countries: game.countries,
     adjacency: game.adjacency,
     owners: game.owners,
@@ -383,8 +385,11 @@ function serializeState(game) {
     teamSize: game.teamSize,
     gameMode: game.gameMode,
     countryCount: game.settings ? game.settings.countries : game.countries.length,
-    settings: game.settings || null
+    settings: game.settings || null,
+    serverNow: Date.now()
   };
+  if (game.planned) out.planned = plannedPublicView(game);
+  return out;
 }
 
 function checkGameOver(game) {
@@ -400,6 +405,554 @@ function checkGameOver(game) {
     return { team: winningTeam, winners }; // winners = every player on the winning team
   }
   return null;
+}
+
+// ---------------------------------------------------------------------
+// PLANNED-ORDERS MODES (Mastermind, and later Shadow War / Diplomacy)
+// ---------------------------------------------------------------------
+// Every alive player plans up to N orders per round (at most one order per
+// owned state). Orders stay secret until the round resolves - either when the
+// round timer runs out or when every human has locked in. Resolution is
+// deterministic (no randomness):
+//   1. All committed troops leave their sources.
+//   2. Reinforcements land first.
+//   3. Armies crossing the same border in opposite directions clash 1-for-1.
+//   4. Attacks are grouped per target and resolved largest force first.
+//   5. Eliminations, capital relocation, growth, key-city hold streaks and
+//      the win check - or the next round starts.
+const PLANNED_MODES = {
+  mastermind: {
+    name: "Mastermind",
+    roundMs: MASTERMIND_ROUND_MS,
+    maxOrders: 3,
+    maxRounds: 25,
+    protectionRounds: 3,            // rounds 1-3: no attacks on other players
+    growNormal: 2, growCapital: 4, growCutOff: 0, troopCap: 30,
+    keyCities: ["USA", "Brazil", "UK", "Russia", "China"],   // present in every country set
+    keyCitiesToWin: 3, keyStreakToWin: 3,
+    finalOrder: ["keyCities", "states", "troops"]
+  }
+};
+function plannedRules(mode) { return Object.prototype.hasOwnProperty.call(PLANNED_MODES, mode) ? PLANNED_MODES[mode] : null; }
+function isPlannedMode(mode) { return plannedRules(mode) !== null; }
+
+// A "side" is a team in Team Up, or a single player in Free For All.
+function sideKeyOf(game, pid) {
+  const p = game.players[pid];
+  return game.mode === "teams" && p ? "t" + p.team : pid;
+}
+function isFriendlyOwner(game, playerId, ownerId) {
+  if (!ownerId) return false;
+  if (ownerId === playerId) return true;
+  if (game.mode !== "teams") return false;
+  const a = game.players[playerId], b = game.players[ownerId];
+  return !!(a && b && a.team === b.team);
+}
+
+function initPlannedGame(game) {
+  const rules = plannedRules(game.gameMode);
+  const keyCities = [];
+  rules.keyCities.forEach((name) => {
+    const idx = game.countries.findIndex((c) => c.name === name);
+    if (idx >= 0) keyCities.push(idx);
+  });
+  game.rules = rules;
+  game.capitals = {};   // playerId -> state id (each player starts with their spawn as capital)
+  for (const pid in game.players) {
+    const owned = Object.keys(game.owners).map(Number).find((c) => game.owners[c] === pid);
+    if (owned !== undefined) game.capitals[pid] = owned;
+  }
+  game.planned = {
+    round: 1,
+    roundEndsAt: null,
+    orders: {},               // playerId -> [{ type, from, to, amount }] (secret until resolution)
+    locked: new Set(),        // players who locked in orders this round
+    roundTradeOffers: {},     // playerId -> offers sent this round (one per round)
+    keyHold: {},              // sideKey -> { keyCities, states, troops, streak }
+    keyCities,
+    lastResult: null,
+    resolving: false
+  };
+}
+
+// What every client may know about the planned round. Orders of other players
+// are never included; only who has locked in.
+function plannedPublicView(game) {
+  const p = game.planned, rules = game.rules;
+  return {
+    round: p.round,
+    maxRounds: rules.maxRounds,
+    maxOrders: rules.maxOrders,
+    roundMs: rules.roundMs,
+    roundEndsAt: p.roundEndsAt,
+    serverNow: Date.now(),
+    keyCities: p.keyCities.slice(),
+    capitals: Object.assign({}, game.capitals || {}),
+    locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
+    keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
+    protectionRounds: rules.protectionRounds,
+    troopCap: rules.troopCap,
+    lastResult: p.lastResult
+  };
+}
+
+// Deterministic combat. Attackers win only if A > 1.2 * D (5A > 6D).
+// Every attacker removes one defender; every defender removes one attacker.
+function resolveBattle(attackers, defenders) {
+  const A = Math.max(0, Math.floor(Number(attackers) || 0));
+  const D = Math.max(0, Math.floor(Number(defenders) || 0));
+  if (A <= 0) return { captured: false, attackersLeft: 0, defendersLeft: D };
+  if (A * 5 > D * 6) return { captured: true, attackersLeft: A - D, defendersLeft: 0 };
+  return { captured: false, attackersLeft: 0, defendersLeft: Math.max(0, D - A) };
+}
+
+// Friendly states reachable from `fromId` through connected friendly land.
+function friendlyReachable(game, playerId, fromId, toId) {
+  if (fromId === toId) return false;
+  if (!isFriendlyOwner(game, playerId, game.owners[toId])) return false;
+  const seen = new Set([fromId]);
+  const queue = [fromId];
+  while (queue.length) {
+    const u = queue.shift();
+    for (const v of game.adjacency[u] || []) {
+      if (seen.has(v)) continue;
+      if (!isFriendlyOwner(game, playerId, game.owners[v])) continue;
+      if (v === toId) return true;
+      seen.add(v);
+      queue.push(v);
+    }
+  }
+  return toId === fromId;
+}
+
+// Is `stateId` connected to the owner's capital through friendly land?
+function connectedToCapital(game, ownerId, stateId) {
+  const cap = game.capitals ? game.capitals[ownerId] : undefined;
+  if (cap === undefined) return false;
+  if (stateId === cap) return true;
+  const seen = new Set([cap]);
+  const queue = [cap];
+  while (queue.length) {
+    const u = queue.shift();
+    for (const v of game.adjacency[u] || []) {
+      if (seen.has(v)) continue;
+      if (!isFriendlyOwner(game, ownerId, game.owners[v])) continue;
+      if (v === stateId) return true;
+      seen.add(v);
+      queue.push(v);
+    }
+  }
+  return false;
+}
+
+// Validates a full order set for one player against the current state.
+function validatePlannedOrders(game, playerId, rawOrders) {
+  const rules = game.rules, round = game.planned.round;
+  const me = game.players[playerId];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated and cannot give orders." };
+  if (!Array.isArray(rawOrders)) return { ok: false, message: "Orders must be a list." };
+  if (rawOrders.length > rules.maxOrders) return { ok: false, message: `You can give at most ${rules.maxOrders} orders per round.` };
+  const out = [], usedSources = new Set();
+  for (const raw of rawOrders) {
+    if (!raw || typeof raw !== "object") return { ok: false, message: "Invalid order." };
+    const type = raw.type === "reinforce" ? "reinforce" : raw.type === "attack" ? "attack" : null;
+    if (!type) return { ok: false, message: "Unknown order type." };
+    const from = Number(raw.from), to = Number(raw.to), amount = Math.floor(Number(raw.amount));
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return { ok: false, message: "Invalid order: pick two different states." };
+    if (!Object.prototype.hasOwnProperty.call(game.owners, from) || !Object.prototype.hasOwnProperty.call(game.owners, to)) return { ok: false, message: "Invalid order: unknown state." };
+    if (game.owners[from] !== playerId) return { ok: false, message: "You can only give orders to your own states." };
+    if (usedSources.has(from)) return { ok: false, message: `${game.countries[from].name} already has an order this round — one order per state.` };
+    const avail = Math.max(0, (game.troops[from] || 0) - 1);
+    if (!Number.isInteger(amount) || amount < 1 || amount > avail) return { ok: false, message: `${game.countries[from].name} can send between 1 and ${avail} troops.` };
+    const tOwner = game.owners[to];
+    const friendly = isFriendlyOwner(game, playerId, tOwner);
+    if (type === "reinforce") {
+      if (!friendly) return { ok: false, message: "You can only reinforce your own states (or your team's)." };
+      if (!friendlyReachable(game, playerId, from, to)) return { ok: false, message: "Reinforcements can only travel to friendly states connected through friendly land." };
+    } else {
+      if (friendly) return { ok: false, message: "That state is friendly — use a reinforce order instead." };
+      if (!(game.adjacency[from] || []).includes(to)) return { ok: false, message: "Attacks can only target a neighbouring state." };
+      if (tOwner && round <= rules.protectionRounds) return { ok: false, message: `No attacks on other players in rounds 1–${rules.protectionRounds} — expand into neutral states first.` };
+    }
+    usedSources.add(from);
+    out.push({ type, from, to, amount });
+  }
+  return { ok: true, orders: out };
+}
+
+// Moves a player's capital to their strongest remaining state when it is lost.
+function ensureCapitals(game, events) {
+  if (!game.capitals) return;
+  for (const pid in game.players) {
+    const owned = Object.keys(game.owners).filter((c) => game.owners[c] === pid).map(Number);
+    if (!owned.length) { delete game.capitals[pid]; continue; }
+    const cur = game.capitals[pid];
+    if (cur === undefined || game.owners[cur] !== pid) {
+      let best = owned[0];
+      for (const c of owned) if ((game.troops[c] || 0) > (game.troops[best] || 0)) best = c;
+      game.capitals[pid] = best;
+      if (events && cur !== undefined) events.push({ t: "capital", player: pid, from: cur, to: best });
+    }
+  }
+}
+
+// Growth at the end of a round: capital +4, connected states +2, states cut
+// off from the owner's capital +0. Only owned states grow, up to the mode cap
+// (existing armies above the cap are never reduced).
+function applyPlannedGrowth(game) {
+  const rules = game.rules, cap = rules.troopCap;
+  for (const idStr of Object.keys(game.owners)) {
+    const owner = game.owners[idStr];
+    if (!owner) continue;
+    const id = Number(idStr);
+    let gain;
+    if (game.capitals[owner] === id) gain = rules.growCapital;
+    else if (connectedToCapital(game, owner, id)) gain = rules.growNormal;
+    else gain = rules.growCutOff;
+    const cur = game.troops[id] || 0;
+    if (gain > 0 && cur < cap) game.troops[id] = Math.min(cap, cur + gain);
+  }
+}
+
+function plannedScores(game) {
+  const out = {};
+  const keySet = new Set(game.planned ? game.planned.keyCities : []);
+  for (const idStr of Object.keys(game.owners)) {
+    const owner = game.owners[idStr];
+    if (!owner || !game.players[owner]) continue;
+    const key = sideKeyOf(game, owner);
+    const s = out[key] || (out[key] = { side: key, players: [], keyCities: 0, states: 0, troops: 0 });
+    s.states++;
+    s.troops += game.troops[idStr] || 0;
+    if (keySet.has(Number(idStr))) s.keyCities++;
+  }
+  for (const key in out) out[key].players = Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === key).map((p) => p.id);
+  return out;
+}
+
+function plannedRankCompare(rules, a, b) {
+  for (const k of rules.finalOrder) {
+    if ((a[k] || 0) !== (b[k] || 0)) return (a[k] || 0) - (b[k] || 0);
+  }
+  return 0;
+}
+
+function plannedEndCheck(game, resolvedRound, scores, keyHold) {
+  const rules = game.rules;
+  const sides = Object.keys(scores);
+  // 1) last side standing (or nobody left)
+  if (sides.length <= 1) {
+    if (sides.length === 1) return { reason: "elimination", sideKey: sides[0] };
+    return { reason: "draw", sideKey: null };
+  }
+  // 2) key-city streak
+  const streaking = sides.filter((k) => keyHold[k] && keyHold[k].streak >= rules.keyStreakToWin);
+  if (streaking.length) {
+    streaking.sort((a, b) => plannedRankCompare(rules, scores[b], scores[a]) || String(a).localeCompare(String(b)));
+    return { reason: "key_cities", sideKey: streaking[0] };
+  }
+  // 3) round limit: key cities -> states -> troops -> draw
+  if (resolvedRound >= rules.maxRounds) {
+    const ranked = sides.slice().sort((a, b) => plannedRankCompare(rules, scores[b], scores[a]) || String(a).localeCompare(String(b)));
+    if (ranked.length > 1 && plannedRankCompare(rules, scores[ranked[0]], scores[ranked[1]]) === 0) return { reason: "draw", sideKey: null };
+    return { reason: "round_limit", sideKey: ranked[0] };
+  }
+  return null;
+}
+
+function finishPlannedGame(game, end, result) {
+  if (game.interval) { clearInterval(game.interval); game.interval = null; }
+  if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
+  game.phase = "over";
+  if (game.planned) { game.planned.roundEndsAt = null; game.planned.locked = new Set(); }
+  const winners = end.sideKey ? Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey) : [];
+  io.to(game.roomId).emit("roundResolved", { round: result.round, result });
+  io.to(game.roomId).emit("gameState", serializeState(game));
+  io.to(game.roomId).emit("gameOver", {
+    winners: winners.map((p) => p.id),
+    names: winners.map((p) => p.name),
+    teamMode: game.mode === "teams",
+    reason: end.reason,
+    sideKey: end.sideKey || null,
+    round: result.round
+  });
+  delete rooms[game.roomId];
+}
+
+function resolvePlannedRound(game) {
+  const p = game.planned, rules = game.rules;
+  if (!game || !p || p.resolving || game.phase !== "play") return null;
+  p.resolving = true;
+  const resolvedRound = p.round;
+  const events = [];
+
+  // collect orders, revalidating each player's set against the current state
+  const all = [];
+  for (const pid of Object.keys(p.orders)) {
+    const pl = game.players[pid];
+    if (!pl || !pl.alive) continue;
+    const v = validatePlannedOrders(game, pid, p.orders[pid]);
+    if (v.ok) v.orders.forEach((o) => all.push({ owner: pid, type: o.type, from: o.from, to: o.to, amount: o.amount }));
+  }
+
+  // 1) every committed army leaves its source
+  for (const o of all) game.troops[o.from] = Math.max(0, (game.troops[o.from] || 0) - o.amount);
+
+  // 2) reinforcements land first
+  const attacks = [];
+  for (const o of all) {
+    if (o.type === "reinforce") {
+      game.troops[o.to] = Math.min(MAX_TROOPS, (game.troops[o.to] || 0) + o.amount);
+      events.push({ t: "reinforce", owner: o.owner, from: o.from, to: o.to, amount: o.amount });
+    } else {
+      attacks.push({ owner: o.owner, from: o.from, to: o.to, amount: o.amount });
+    }
+  }
+
+  // 3) armies crossing the same border in opposite directions clash 1-for-1
+  const byEdge = new Map();
+  for (const a of attacks) byEdge.set(a.from + ">" + a.to, a);
+  const clashed = new Set();
+  for (const a of attacks) {
+    if (clashed.has(a)) continue;
+    const b = byEdge.get(a.to + ">" + a.from);
+    if (!b || b === a || clashed.has(b)) continue;
+    if (isFriendlyOwner(game, a.owner, b.owner) || isFriendlyOwner(game, b.owner, a.owner)) continue;
+    clashed.add(a); clashed.add(b);
+    const committed = [a.amount, b.amount];
+    if (a.amount > b.amount) { a.amount -= b.amount; b.amount = 0; }
+    else if (b.amount > a.amount) { b.amount -= a.amount; a.amount = 0; }
+    else { a.amount = 0; b.amount = 0; }
+    events.push({
+      t: "clash", from: [a.from, b.from], to: [a.to, b.to], owners: [a.owner, b.owner],
+      committed, survivors: [a.amount, b.amount],
+      winner: a.amount > 0 ? a.owner : (b.amount > 0 ? b.owner : null)
+    });
+  }
+
+  // 4) attacks grouped per target, largest force first (ties: lower source id)
+  const live = attacks.filter((a) => a.amount > 0);
+  const byTarget = new Map();
+  for (const a of live) {
+    if (!byTarget.has(a.to)) byTarget.set(a.to, []);
+    byTarget.get(a.to).push(a);
+  }
+  const targets = [...byTarget.keys()].sort((x, y) => x - y);
+  for (const to of targets) {
+    const list = byTarget.get(to).sort((x, y) => (y.amount - x.amount) || (x.from - y.from) || String(x.owner).localeCompare(String(y.owner)));
+    for (const a of list) {
+      const curOwner = game.owners[to];
+      if (curOwner && isFriendlyOwner(game, a.owner, curOwner)) {
+        // a teammate (or the same player) already took it this round: the troops join the garrison
+        game.troops[to] = Math.min(MAX_TROOPS, (game.troops[to] || 0) + a.amount);
+        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: game.troops[to], outcome: "joined", troopsAfter: game.troops[to], prevOwner: curOwner });
+        continue;
+      }
+      const D = game.troops[to] || 0;
+      const b = resolveBattle(a.amount, D);
+      if (b.captured) {
+        game.owners[to] = a.owner;
+        game.troops[to] = b.attackersLeft;
+        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "captured", troopsAfter: b.attackersLeft, prevOwner: curOwner });
+      } else if (b.defendersLeft > 0) {
+        game.troops[to] = b.defendersLeft;
+        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "repelled", troopsAfter: b.defendersLeft, prevOwner: curOwner });
+      } else {
+        // mutual annihilation: the state is left unowned and empty
+        if (curOwner) game.owners[to] = null;
+        game.troops[to] = 0;
+        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "destroyed", troopsAfter: 0, prevOwner: curOwner });
+      }
+    }
+  }
+
+  // 5) eliminations + capital relocation
+  const ownerSet = new Set(Object.values(game.owners).filter(Boolean));
+  for (const pid in game.players) {
+    const pl = game.players[pid];
+    if (pl.alive && !ownerSet.has(pid)) { pl.alive = false; events.push({ t: "eliminated", player: pid }); }
+  }
+  ensureCapitals(game, events);
+
+  // 6) growth
+  applyPlannedGrowth(game);
+
+  // 7) key-city hold streaks per side
+  const scores = plannedScores(game);
+  const keyHold = {};
+  for (const sideKey in scores) {
+    const s = scores[sideKey];
+    const prev = p.keyHold[sideKey] || { streak: 0 };
+    const streak = s.keyCities >= rules.keyCitiesToWin ? (prev.streak || 0) + 1 : 0;
+    keyHold[sideKey] = { keyCities: s.keyCities, states: s.states, troops: s.troops, streak };
+  }
+  p.keyHold = keyHold;
+
+  // 8) winner?
+  const end = plannedEndCheck(game, resolvedRound, scores, keyHold);
+  const result = {
+    round: resolvedRound, events, keyHold, capitals: Object.assign({}, game.capitals), scores,
+    winner: end ? { reason: end.reason, side: end.sideKey || null } : null
+  };
+  p.lastResult = result;
+
+  // 9) finish, or start the next round
+  if (end) {
+    p.resolving = false;
+    finishPlannedGame(game, end, result);
+    return result;
+  }
+  p.round = resolvedRound + 1;
+  p.roundEndsAt = Date.now() + rules.roundMs;
+  p.orders = {};
+  p.locked = new Set();
+  p.roundTradeOffers = {};
+  p.resolving = false;
+  botPlanRound(game);
+  io.to(game.roomId).emit("roundResolved", { round: resolvedRound, result });
+  io.to(game.roomId).emit("gameState", serializeState(game));
+  return result;
+}
+
+// Resolve early once every alive human has locked in (bots are always locked).
+function maybeAutoResolve(game) {
+  const p = game.planned;
+  if (!p || p.resolving || game.phase !== "play") return;
+  const humans = Object.values(game.players).filter((pl) => !pl.isBot && pl.alive);
+  if (humans.length && humans.every((pl) => p.locked.has(pl.id))) resolvePlannedRound(game);
+}
+
+function startPlannedGame(game) {
+  const p = game.planned, rules = game.rules;
+  p.round = 1;
+  p.orders = {};
+  p.locked = new Set();
+  p.roundTradeOffers = {};
+  p.keyHold = {};
+  p.lastResult = null;
+  p.resolving = false;
+  p.roundEndsAt = Date.now() + rules.roundMs;
+  botPlanRound(game);
+  io.to(game.roomId).emit("gameState", serializeState(game));
+  if (game.interval) clearInterval(game.interval);
+  game.interval = setInterval(() => {
+    const g = rooms[game.roomId];
+    if (!g || g !== game || g.phase !== "play" || !g.planned || g.planned.resolving) return;
+    if (Date.now() >= g.planned.roundEndsAt) resolvePlannedRound(g);
+  }, 100);
+}
+
+// After a planned-mode player surrenders or disconnects: relocate capitals and
+// end the game if only one side is left. Returns true when the game ended.
+function plannedAfterDeparture(game) {
+  if (!game.planned || game.phase !== "play") return false;
+  ensureCapitals(game, null);
+  const scores = plannedScores(game);
+  const sides = Object.keys(scores);
+  if (sides.length > 1) return false;
+  const end = sides.length === 1 ? { reason: "elimination", sideKey: sides[0] } : { reason: "draw", sideKey: null };
+  const result = {
+    round: game.planned.round, events: [], keyHold: game.planned.keyHold,
+    capitals: Object.assign({}, game.capitals), scores,
+    winner: { reason: end.reason, side: end.sideKey || null }
+  };
+  game.planned.lastResult = result;
+  finishPlannedGame(game, end, result);
+  return true;
+}
+
+// ---- Bot planning for planned-orders modes (follows exactly the same rules
+// and goes through the same validator as human orders) ----
+const BOT_PLAN_LEVELS = {
+  easy:   { orders: 2, aggression: 0.45, keyFocus: 0.35, reinforce: 0.35 },
+  normal: { orders: 3, aggression: 0.75, keyFocus: 0.70, reinforce: 0.50 },
+  hard:   { orders: 3, aggression: 1.00, keyFocus: 1.00, reinforce: 0.60 }
+};
+function botHash(a, b, c) {
+  // deterministic 0..1 pseudo-random from three integers
+  let h = (a * 73856093) ^ (b * 19349663) ^ (c * 83492791);
+  h = (h ^ (h >>> 13)) >>> 0;
+  h = (h * 1274126177) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function hasEnemyNeighbour(game, ownerId, stateId) {
+  return (game.adjacency[stateId] || []).some((n) => game.owners[n] && !isFriendlyOwner(game, ownerId, game.owners[n]));
+}
+function planBotOrders(game, botId) {
+  const rules = game.rules, p = game.planned, round = p.round;
+  const L = BOT_PLAN_LEVELS[game.difficulty] || BOT_PLAN_LEVELS.normal;
+  const me = game.players[botId];
+  if (!me || !me.alive) return [];
+  const ids = Object.keys(game.owners).map(Number);
+  const keySet = new Set(p.keyCities);
+  const capitals = new Set(Object.values(game.capitals || {}));
+  const mine = ids.filter((i) => game.owners[i] === botId);
+  if (!mine.length) return [];
+  const T = (i) => game.troops[i] || 0;
+  const ownerCount = {};
+  ids.forEach((i) => { const o = game.owners[i]; if (o) ownerCount[o] = (ownerCount[o] || 0) + 1; });
+  const cands = [];
+  for (const src of mine) {
+    const avail = T(src) - 1;
+    if (avail < 1) continue;
+    for (const nb of game.adjacency[src] || []) {
+      const o = game.owners[nb];
+      const lucky = botHash(round, src, nb);
+      if (o === botId || (o && isFriendlyOwner(game, botId, o))) {
+        // reinforce: only from a clearly stronger state into a weaker one that
+        // is a capital, is threatened by an enemy neighbour, or is a front state
+        if (avail < 5 || T(nb) >= T(src)) continue;
+        const cap = (o === botId ? game.capitals[botId] === nb : game.capitals[o] === nb);
+        const threat = round > rules.protectionRounds && hasEnemyNeighbour(game, botId, nb);
+        if (!(cap || threat || T(nb) <= 3)) continue;
+        if (lucky > L.reinforce + 0.35) continue;
+        const amount = Math.max(1, Math.min(avail, Math.floor(avail * (0.35 + L.reinforce * 0.5))));
+        cands.push({ type: "reinforce", from: src, to: nb, amount, score: 3 + (cap ? 7 : 0) + (threat ? 5 : 0) - (T(src) - T(nb)) * 0.05 });
+      } else if (!o) {
+        // neutral state: capture if we can beat the garrison (A > 1.2 D)
+        const D = T(nb);
+        const need = Math.max(D + 1, Math.floor((D * 6) / 5) + 1);
+        if (need > avail) continue;
+        const amount = Math.min(avail, Math.max(need, Math.floor(avail * (0.55 + 0.3 * L.aggression))));
+        if (amount * 5 <= D * 6) continue;
+        const key = keySet.has(nb);
+        let score = 20 + (key ? 24 + 10 * L.keyFocus : 0) + (capitals.has(nb) ? 6 : 0) - amount * 0.2 - (round > 8 ? 6 : 0);
+        cands.push({ type: "attack", from: src, to: nb, amount, score });
+      } else {
+        // enemy state: not allowed in the opening rounds
+        if (round <= rules.protectionRounds) continue;
+        const D = T(nb);
+        const need = Math.max(D + 1, Math.floor((D * 6) / 5) + 1);
+        if (need > avail) continue;
+        const amount = Math.min(avail, Math.max(need, Math.floor(avail * (0.6 + 0.3 * L.aggression))));
+        if (amount * 5 <= D * 6) continue;
+        if (lucky > L.aggression + 0.15) continue;              // weaker bots skip some attacks
+        const key = keySet.has(nb), cap = capitals.has(nb), weak = ownerCount[o] <= 2;
+        const score = 9 + 6 * L.aggression + (key ? 14 + 13 * L.keyFocus : 0) + (cap ? 6 + 7 * L.keyFocus : 0)
+          + (weak ? 5 : 0) + Math.min(D, 12) * 0.25 - amount * 0.15;
+        cands.push({ type: "attack", from: src, to: nb, amount, score });
+      }
+    }
+  }
+  cands.sort((a, b) => b.score - a.score || a.from - b.from || a.to - b.to);
+  const maxOrders = Math.min(rules.maxOrders, L.orders);
+  const picked = [], used = new Set();
+  for (const c of cands) {
+    if (picked.length >= maxOrders) break;
+    if (used.has(c.from)) continue;
+    used.add(c.from);
+    picked.push({ type: c.type, from: c.from, to: c.to, amount: c.amount });
+  }
+  return picked;
+}
+function botPlanRound(game) {
+  const p = game.planned;
+  if (!p) return;
+  for (const pl of Object.values(game.players)) {
+    if (!pl.isBot || !pl.alive) continue;
+    const v = validatePlannedOrders(game, pl.id, planBotOrders(game, pl.id));
+    if (v.ok) { p.orders[pl.id] = v.orders; p.locked.add(pl.id); }
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -613,6 +1166,7 @@ function beginGame(game) {
   game.startedAt = Date.now();   // Rapid's 1:30 opening protection starts when play starts
   io.to(game.roomId).emit("rulesBegin", { startedAt: game.startedAt });
   if (game.gameMode === "rapid") startGameLoop(game);
+  else if (game.planned) startPlannedGame(game);
 }
 
 function checkRulesReady(game) {
@@ -947,6 +1501,14 @@ io.on("connection", (socket) => {
       return;
     }
 
+    if (game.planned) {
+      delete game.planned.orders[socket.id];
+      game.planned.locked.delete(socket.id);
+      const ended = plannedAfterDeparture(game);
+      if (!ended) io.to(roomId).emit("gameState", serializeState(game));
+      return;
+    }
+
     const result = checkGameOver(game);
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
@@ -969,7 +1531,52 @@ io.on("connection", (socket) => {
     const me = game.players[socket.id];
     if (!me || !me.alive) return;
     if (game.owners[from] !== socket.id) return;
+    if (isPlannedMode(game.gameMode)) return;   // planned modes only move troops through round orders
     resolveAttack(game, from, to, amount);
+  });
+
+  // ---- Planned-order modes: submit / lock a round's orders ----
+  // Orders are validated against the live board, kept secret until the round
+  // resolves, and re-validated when the round resolves (so trades or earlier
+  // events can't slip an illegal order through).
+  socket.on("submitOrders", (payload) => {
+    const { roomId, orders, lock } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    const p = game && game.planned;
+    if (!game || !p || game.phase !== "play" || p.resolving) return;
+    const me = game.players[socket.id];
+    if (!me || !me.alive) { socket.emit("ordersRejected", { message: "You are eliminated and cannot give orders." }); return; }
+    const v = validatePlannedOrders(game, socket.id, orders || []);
+    if (!v.ok) { socket.emit("ordersRejected", { message: v.message }); return; }
+    p.orders[socket.id] = v.orders;
+    if (lock) p.locked.add(socket.id);
+    socket.emit("ordersAccepted", { orders: v.orders, locked: p.locked.has(socket.id), round: p.round });
+    io.to(roomId).emit("ordersStatus", {
+      round: p.round,
+      locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
+      submitted: Object.keys(p.orders).filter((pid) => game.players[pid] && game.players[pid].alive)
+    });
+    maybeAutoResolve(game);
+  });
+
+  // Lock in whatever was submitted (possibly nothing -> pass the round).
+  socket.on("lockOrders", (payload) => {
+    const { roomId } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    const p = game && game.planned;
+    if (!game || !p || game.phase !== "play" || p.resolving) return;
+    const me = game.players[socket.id];
+    if (!me || !me.alive) return;
+    const v = validatePlannedOrders(game, socket.id, p.orders[socket.id] || []);
+    p.orders[socket.id] = v.ok ? v.orders : [];
+    p.locked.add(socket.id);
+    socket.emit("ordersAccepted", { orders: p.orders[socket.id], locked: true, round: p.round });
+    io.to(roomId).emit("ordersStatus", {
+      round: p.round,
+      locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
+      submitted: Object.keys(p.orders).filter((pid) => game.players[pid] && game.players[pid].alive)
+    });
+    maybeAutoResolve(game);
   });
 
   // ---- State trading ----
@@ -985,6 +1592,14 @@ io.on("connection", (socket) => {
     if (typeof offerId !== "string") return;
     if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
     const toCount = (n) => Math.min(MAX_TROOPS, Math.max(0, Math.floor(Number(n) || 0)));
+    // Planned modes: one trade offer per player per round.
+    if (game.planned) {
+      if (game.planned.roundTradeOffers[from]) {
+        socket.emit("tradeResult", { offerId, accepted: false, reason: "One trade offer per round — you already sent yours this round." });
+        return;
+      }
+      game.planned.roundTradeOffers[from] = offerId;
+    }
     game.tradeOffers[offerId] = { offerId, from, to, give: toIdList(give), get: toIdList(get), giveTroops: toCount(giveTroops), getTroops: toCount(getTroops), ts: Date.now() };
     // drop stale offers so the table can't grow forever
     for (const id in game.tradeOffers) {
@@ -1069,6 +1684,7 @@ io.on("connection", (socket) => {
     };
     deliver(offer.to, offer.give, offer.giveTroops);       // offerer's troops -> receiver
     deliver(offer.from, offer.get, offer.getTroops);       // receiver's troops -> offerer
+    if (game.planned) ensureCapitals(game, null);           // a traded-away capital moves to the strongest kept state
     io.to(roomId).emit("gameState", serializeState(game));
     io.to(roomId).emit("tradeResult", {
       offerId, accepted: true,
@@ -1091,6 +1707,11 @@ io.on("connection", (socket) => {
         if (game.phase === "rules") {
           game.rulesReady.add(socket.id);
           checkRulesReady(game);
+        } else if (game.planned) {
+          delete game.planned.orders[socket.id];
+          game.planned.locked.delete(socket.id);
+          const ended = plannedAfterDeparture(game);
+          if (!ended) io.to(roomId).emit("gameState", serializeState(game));
         }
       }
     }
@@ -1098,7 +1719,7 @@ io.on("connection", (socket) => {
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
-app.get("/version", (req, res) => res.send("State Conquest server - v5 setup: modes gated, countries 18/24/30/36, fair spawns, Solo/Quick/Custom with server-validated settings, rules screen, queue wait-or-bots offer (no auto-bots)"));
+app.get("/version", (req, res) => res.send("State Conquest server - v6 mastermind: planned-orders engine (30 s rounds, 3 orders, deterministic combat, capitals + key cities, growth +2/+4/cut-off 0 cap 30) plus v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
