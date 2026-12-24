@@ -482,8 +482,10 @@
     font-family:'Cinzel', serif; font-size:clamp(19px, 5.5vw, 24px); letter-spacing:1px;
     background:linear-gradient(180deg, var(--gold-bright), var(--gold)); -webkit-background-clip:text; background-clip:text; color:transparent;
   }
-  .screenPanel.rulesPanel { width:min(100%, 440px); padding:20px 18px; gap:12px; margin:0; }
-  #rulesBody { width:100%; text-align:left; font-size:12.5px; line-height:1.55; color:var(--parchment); }
+  .screenPanel.rulesPanel { width:min(100%, 440px); padding:20px 18px; gap:12px; margin:0; max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px); }
+  .rulesPanel > h2, .rulesPanel > #rulesStatus, .rulesPanel > button { flex:0 0 auto; }
+  /* long rule lists (Diplomacy) scroll inside the panel so Let's Play is always visible */
+  #rulesBody { width:100%; text-align:left; font-size:12.5px; line-height:1.55; color:var(--parchment); flex:0 1 auto; min-height:0; overflow-y:auto; padding-right:4px; overscroll-behavior:contain; }
   #rulesBody ul { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:6px; }
   #rulesBody li::marker { color:var(--gold); }
   #rulesStatus { font-size:11px; color:var(--muted); line-height:1.4; min-height:14px; }
@@ -600,6 +602,11 @@
   <div class="fieldGroup" id="setupDiffGroup">
     <div class="mapLabel">Bot Difficulty</div>
     <div class="diffRow" id="setupDiffRow"></div>
+  </div>
+  <div class="fieldGroup" id="setupPactsGroup" style="display:none;">
+    <div class="mapLabel">Peace pacts (Diplomacy)</div>
+    <div class="diffRow" id="setupPactsRow"></div>
+    <div class="setupHint" id="setupPactsHint">Optional 3-round peace pacts between sides. Attacking a partner is a breach: the pact ends and the breaker gains no growth at the end of the next round.</div>
   </div>
   <div class="fieldGroup setupActions">
     <button id="setupStartBtn" type="button">Start</button>
@@ -755,6 +762,7 @@ let selectedGameMode = "rapid";
 let selectedCountryCount = 24;
 let soloBots = 3;              // Solo: 1-5 bots (plus you)
 let customBots = 1;            // Custom: bots the host adds at start (0..players-1)
+let pactsEnabled = true;       // Diplomacy: peace pacts on/off (solo + custom host)
 let setupContext = "custom";   // "solo" | "quick" | "custom"
 let setupDifficulty = "normal";
 let myLobbyCode = null;
@@ -798,7 +806,7 @@ let rulesCountdown = null;
 // ---- Game modes ---------------------------------------------------------
 // A mode unlocks only when its server rules engine exists; buttons for modes
 // the server does not implement yet are visibly disabled ("Coming soon").
-const AVAILABLE_GAME_MODES = ["rapid", "mastermind", "shadow"];
+const AVAILABLE_GAME_MODES = ["rapid", "mastermind", "shadow", "diplomacy"];
 const ICON_BOLT = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
 const ICON_MIND = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5.6 1.2.6 2.2h6c0-1 0-1.7.6-2.2A6 6 0 0 0 12 3z"/></svg>';
 const ICON_EYE = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
@@ -843,10 +851,16 @@ const GAME_MODE_INFO = {
   diplomacy: {
     name: "Diplomacy", icon: ICON_DOVE, desc: "60s rounds, peace pacts and private chat",
     rules: [
-      "Rounds last 60 seconds; you get up to 2 orders per round. At least 3 sides play. Orders resolve simultaneously and deterministically.",
-      "You may offer a 3-round peace pact; if the partner breaks it, the breaker is announced and gets no growth next round.",
-      "One trade offer per player per round. Private chat is available between players.",
-      "Win by controlling at least 50% of all states. After round 25, most states wins."
+      "Each round lasts 60 seconds and you can queue up to 2 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in.",
+      "At least 3 sides must play: 3–6 players in Free For All, or Team Up with 3 teams of 2 (6 players). You start with 1 state and 10 troops; neutral states have 2 troops.",
+      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
+      "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
+      "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
+      "Growth: every state you own gains +2 troops at the end of each round, up to 30 (including your capital).",
+      "Peace pacts (when enabled by the host): propose a pact to another side during planning; any member of that side can accept or decline. An accepted pact starts at the beginning of the next round and lasts 3 rounds. Each side may hold pacts with several partners. Pacts are private to the two sides. Attacking a partner is allowed, but it is a breach: the pact ends immediately, everyone is told, and the breaker's side gains 0 troops in the growth step at the end of the NEXT round. A pact ends if either side is eliminated.",
+      "Trades: one trade offer per player per round; offers expire at the end of the round and accepted trades happen immediately. Any queued orders involving a traded state are cancelled. Bots answer offers but never send them.",
+      "Private chat: no public channel in Diplomacy — use side chat and private messages. Only pact breaches are announced publicly.",
+      "Win by controlling at least half of all states (rounded up) at the end of any round — checked before the round-25 fallback. Losing all your states eliminates you. If nobody holds half by the end of round 25: most states wins, then most troops — otherwise it is a draw. The last side standing also wins."
     ]
   }
 };
@@ -864,10 +878,15 @@ function syncShadowChrome(st) {
 }
 function difficultyName(d) { return d ? d.charAt(0).toUpperCase() + d.slice(1) : "Normal"; }
 
-// Valid total player counts for a given mode/team size:
-// - Free For All: any total from 2-6
-// - Team Up: must be an exact multiple of the team size (min 2 teams, max 6 players)
-function validTotalsFor(mode, teamSize) {
+// Valid total player counts for a given mode/team size (and game mode):
+// - Free For All: any total from 2-6 (Diplomacy: 3-6, it needs at least 3 sides)
+// - Team Up: must be an exact multiple of the team size (min 2 teams, max 6 players);
+//   Diplomacy Team Up is only 3 teams of 2 (6 players) — team size 3 is never offered.
+function validTotalsFor(mode, teamSize, gameMode) {
+  if (gameMode === "diplomacy") {
+    if (mode === "teams") return teamSize === 3 ? [] : [6];
+    return [3, 4, 5, 6];
+  }
   if (mode !== "teams") return [2, 3, 4, 5, 6];
   const maxTeams = Math.floor(6 / teamSize);
   const totals = [];
@@ -885,7 +904,8 @@ function normalizeSetup() {
   if (setupContext !== "custom") selectedMode = "ffa";
   if (![2, 3].includes(Number(selectedTeamSize))) selectedTeamSize = 2;
   selectedTeamSize = Number(selectedTeamSize);
-  const totals = validTotalsFor(selectedMode, selectedTeamSize);
+  if (selectedGameMode === "diplomacy" && selectedMode === "teams") selectedTeamSize = 2;   // 3 teams of 2 only
+  const totals = validTotalsFor(selectedMode, selectedTeamSize, selectedGameMode);
   let n = Math.round(Number(selectedPlayerCount) || 4);
   if (!totals.includes(n)) n = totals.reduce((best, t) => (Math.abs(t - n) < Math.abs(best - n) ? t : best), totals[0]);
   selectedPlayerCount = n;
@@ -914,7 +934,7 @@ function saveSetup() {
     setStored("sc_setup", JSON.stringify({
       gameMode: selectedGameMode, format: selectedMode, teamSize: selectedTeamSize,
       players: selectedPlayerCount, countries: selectedCountryCount, soloBots, customBots,
-      difficulty: setupDifficulty, map: selectedMap
+      difficulty: setupDifficulty, map: selectedMap, pacts: pactsEnabled
     }));
   } catch (e) {}
   try { setStored("sc_map", selectedMap); setStored("botDifficulty", setupDifficulty); } catch (e) {}
@@ -974,23 +994,27 @@ function renderFormatOptions() {
   teamSizeRow.replaceChildren();
   teamSizeRow.style.display = selectedMode === "teams" ? "flex" : "none";
   [2, 3].forEach((size) => {
+    const blocked = selectedGameMode === "diplomacy" && size === 3;   // Diplomacy Team Up = 3 teams of 2 only
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "sizeBtn" + (size === selectedTeamSize ? " active" : "");
+    b.className = "sizeBtn" + (size === selectedTeamSize ? " active" : "") + (blocked ? " disabled" : "");
+    b.disabled = blocked;
     b.innerHTML = ICON_USER + `<span>${size} / team</span>`;
-    b.title = `${size} players per team`;
-    b.onclick = () => {
-      selectedTeamSize = size;
-      normalizeSetup();
-      renderSetupScreen();
-      saveSetup();
-    };
+    b.title = blocked ? "Diplomacy Team Up only supports 2 players per team (3 teams of 2)" : `${size} players per team`;
+    if (!blocked) {
+      b.onclick = () => {
+        selectedTeamSize = size;
+        normalizeSetup();
+        renderSetupScreen();
+        saveSetup();
+      };
+    }
     teamSizeRow.appendChild(b);
   });
 }
 
 function renderPlayerCountOptions() {
-  const totals = validTotalsFor(selectedMode, selectedTeamSize);
+  const totals = validTotalsFor(selectedMode, selectedTeamSize, selectedGameMode);
   playerCountRow.replaceChildren();
   totals.forEach((n) => {
     const b = document.createElement("button");
@@ -1010,7 +1034,7 @@ function renderPlayerCountOptions() {
 
 function renderBotOptions() {
   const solo = setupContext === "solo";
-  const min = solo ? 1 : 0;
+  const min = solo ? (selectedGameMode === "diplomacy" ? 2 : 1) : 0;
   const max = solo ? 5 : Math.max(0, selectedPlayerCount - 1);
   const cur = solo ? soloBots : customBots;
   botCountRow.replaceChildren();
@@ -1087,13 +1111,36 @@ function renderSetupScreen() {
   customJoinWrap.style.display = custom ? "" : "none";
   setupStartBtn.textContent = solo ? "Start Solo Game" : quick ? "Find Match" : "Create Match";
 
+  const showPacts = selectedGameMode === "diplomacy" && (solo || custom);
+  setupPactsGroup.style.display = showPacts ? "" : "none";
+
   renderGameModeOptions();
   renderPlayerCountOptions();
   renderBotOptions();
   renderCountryOptions();
   renderSetupDifficulty();
   renderFormatOptions();
+  renderSetupPacts();
   if (typeof renderMapPickers === "function") renderMapPickers();
+}
+
+const setupPactsGroup = document.getElementById("setupPactsGroup");
+const setupPactsRow = document.getElementById("setupPactsRow");
+function renderSetupPacts() {
+  if (!setupPactsRow) return;
+  setupPactsRow.replaceChildren();
+  [["on", "On"], ["off", "Off"]].forEach(([k, label]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = (k === "on") === pactsEnabled ? "on" : "";
+    b.onclick = () => {
+      pactsEnabled = k === "on";
+      renderSetupPacts();
+      saveSetup();
+    };
+    setupPactsRow.appendChild(b);
+  });
 }
 
 function setSetupContext(ctx) {
@@ -1254,6 +1301,7 @@ renderMapPickers();
     if (Number.isFinite(Number(saved.soloBots))) soloBots = Number(saved.soloBots);
     if (Number.isFinite(Number(saved.customBots))) customBots = Number(saved.customBots);
     if (["easy", "normal", "hard"].includes(saved.difficulty)) setupDifficulty = saved.difficulty;
+    if (typeof saved.pacts === "boolean") pactsEnabled = saved.pacts;
     if (saved.map && MAPS[saved.map]) selectedMap = saved.map;
   } else {
     const sm = getStored("sc_map");
@@ -1521,7 +1569,7 @@ setupStartBtn.onclick = () => {
     socket.emit("findMatch", {
       rulesFlow: true, soloMode: true, displayName,
       gameMode: selectedGameMode, bots: soloBots, countries: selectedCountryCount,
-      map: selectedMap, difficulty: setupDifficulty
+      map: selectedMap, difficulty: setupDifficulty, pacts: pactsEnabled
     });
   } else if (setupContext === "quick") {
     isSoloGame = false;
@@ -1539,7 +1587,7 @@ setupStartBtn.onclick = () => {
       settings: {
         gameMode: selectedGameMode, format: selectedMode, teamSize: selectedTeamSize,
         players: selectedPlayerCount, countries: selectedCountryCount,
-        map: selectedMap, difficulty: setupDifficulty, bots: customBots
+        map: selectedMap, difficulty: setupDifficulty, bots: customBots, pacts: pactsEnabled
       }
     });
   }
@@ -1613,7 +1661,8 @@ function renderLobbySettings(data) {
     const ro = document.createElement("div");
     ro.className = "lobbySettingsRead";
     const fmt = s.format === "teams" ? `Team Up (${s.teamSize} per team)` : "Free For All";
-    ro.textContent = `${modeName(s.gameMode)} · ${fmt} · ${s.countries} countries · ${s.bots} bot${s.bots === 1 ? "" : "s"} to add · ${(MAPS[s.map] && MAPS[s.map].name) || s.map} map · ${difficultyName(s.difficulty)} bots. Only the host can change these.`;
+    const pacts = s.gameMode === "diplomacy" ? ` · Peace pacts ${s.pacts === false ? "off" : "on"}` : "";
+    ro.textContent = `${modeName(s.gameMode)} · ${fmt} · ${s.countries} countries · ${s.bots} bot${s.bots === 1 ? "" : "s"} to add · ${(MAPS[s.map] && MAPS[s.map].name) || s.map} map · ${difficultyName(s.difficulty)} bots${pacts}. Only the host can change these.`;
     lobbySettings.appendChild(ro);
     return;
   }
@@ -1629,12 +1678,13 @@ function renderLobbySettings(data) {
     [["ffa", "Free For All"], ["teams", "Team Up"]],
     s.format, (v) => emitLobbySettings({ format: v })));
   if (s.format === "teams") {
+    const dipTeams = s.gameMode === "diplomacy";
     lobbySettings.appendChild(lobbySelect("Team size",
-      [[2, "2 per team"], [3, "3 per team"]],
+      [[2, "2 per team"], [3, "3 per team", dipTeams]],
       s.teamSize || 2, (v) => emitLobbySettings({ teamSize: Number(v) })));
   }
-  const totals = validTotalsFor(s.format === "teams" ? "teams" : "ffa", s.teamSize || 2);
-  const minPlayers = Math.max(2, humans);
+  const totals = validTotalsFor(s.format === "teams" ? "teams" : "ffa", s.teamSize || 2, s.gameMode);
+  const minPlayers = Math.max(s.gameMode === "diplomacy" ? (s.format === "teams" ? 6 : 3) : 2, humans);
   lobbySettings.appendChild(lobbySelect("Player slots",
     totals.map((n) => [n, String(n), n < minPlayers]),
     s.players, (v) => emitLobbySettings({ players: Number(v) })));
@@ -1652,6 +1702,11 @@ function renderLobbySettings(data) {
   lobbySettings.appendChild(lobbySelect("Bot skill",
     [["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]],
     s.difficulty || "normal", (v) => emitLobbySettings({ difficulty: v })));
+  if (s.gameMode === "diplomacy") {
+    lobbySettings.appendChild(lobbySelect("Peace pacts",
+      [[true, "On (3-round pacts)"], [false, "Off"]],
+      s.pacts === false ? false : true, (v) => emitLobbySettings({ pacts: v === "true" || v === true })));
+  }
 }
 
 function renderLobby(data) {
@@ -1691,7 +1746,10 @@ function renderLobby(data) {
   const slots = s.players || data.maxPlayers || 4;
   const humans = (data.players || []).length;
   const bots = Math.max(0, Math.min(s.bots || 0, slots - humans));
-  lobbyHint.textContent = `${humans}/${slots} players. Host will add ${bots} bot${bots === 1 ? "" : "s"} when starting. ` +
+  const dipNote = s.gameMode === "diplomacy"
+    ? (isTeams ? " Diplomacy Team Up needs 3 teams of 2 (6 players)." : " Diplomacy needs at least 3 sides (3 players) — wait for more players or add bots.")
+    : "";
+  lobbyHint.textContent = `${humans}/${slots} players. Host will add ${bots} bot${bots === 1 ? "" : "s"} when starting.${dipNote} ` +
     (isLobbyHost ? "Adjust settings above, then press Start Match." : "Waiting for the host to start…");
 
   const startBtn = document.getElementById("startCustomBtn");
@@ -3744,7 +3802,7 @@ const SFX = (() => {
 })();
 </script>
 <script>
-// ================= CHAT + EMOJI (online games only; relayed through Firebase Realtime DB) =================
+// ================= CHAT + EMOJI (online games only; relayed through the game server over Socket.IO) =================
 let isSoloGame = false;
 const ChatUI = (() => {
   const st = document.createElement("style");
@@ -3762,7 +3820,9 @@ const ChatUI = (() => {
   #chatToRow { display:flex; align-items:center; gap:6px; margin-bottom:6px; font-size:11px; color:#93a0b8; }
   #chatTo { flex:1; min-width:0; padding:6px 8px; border-radius:7px; border:1px solid rgba(212,169,74,.3); background:#151a24; color:#ece3cc; font-size:12px; outline:none; }
   #chatTo.pm { border-color:#b07be0; color:#d9b8ff; }
+  #chatTo.side { border-color:#4fb3a5; color:#a8e6dc; }
   #chatLog .pmline { background:rgba(155,89,182,.18); border-left:3px solid #b07be0; padding:2px 6px; border-radius:4px; }
+  #chatLog .sideline { background:rgba(79,179,165,.12); border-left:3px solid #4fb3a5; padding:2px 6px; border-radius:4px; }
   #chatRow { display:flex; gap:6px; }
   #chatInput { flex:1; min-width:0; padding:8px 10px; border-radius:7px; border:1px solid rgba(212,169,74,.3); background:#151a24; color:#ece3cc; font-size:13px; outline:none; }
   #chatSend { width:38px; border-radius:7px; background:linear-gradient(180deg,#cf4a37,#9c342a); color:#fff; border:none; }
@@ -3773,12 +3833,25 @@ const ChatUI = (() => {
   const root = document.createElement("div");
   root.id = "chatRoot"; root.style.display = "none";
   root.innerHTML = `<div id="chatPanel"><div id="chatLog"></div><div id="chatEmojis"></div>
-    <div id="chatToRow"><span>To:</span><select id="chatTo"><option value="">🌐 Everyone</option></select></div>
-    <div id="chatRow"><input id="chatInput" maxlength="120" placeholder="Say something..." autocomplete="off"><button id="chatSend">➤</button></div></div>`;
+    <div id="chatToRow"><span>To:</span><select id="chatTo"></select></div>
+    <div id="chatRow"><input id="chatInput" maxlength="240" placeholder="Say something..." autocomplete="off"><button id="chatSend">➤</button></div></div>`;
   document.body.appendChild(root);
   const $ = (id) => document.getElementById(id);
   const EMOJIS = ["😀", "😂", "😎", "😡", "😭", "👍", "👏", "🔥", "💀", "🎯", "🛡️", "🏳️"];
-  let ref = null, active = false, open = false, unread = 0, lastSend = 0, ready = false;
+  let active = false, open = false, unread = 0, lastSend = 0, ready = false, historyLoaded = false;
+  let seen = new Set(), pendingLive = [];
+
+  // Channel rules (decided by the server, mirrored here for the picker):
+  // - Everyone: Rapid only
+  // - Side/Team: Team Up in any mode, or Diplomacy (where the side channel is the main room chat)
+  // - Private messages: every online mode
+  function chatModeInfo() {
+    const stt = state || {};
+    const gm = stt.gameMode || (stt.settings && stt.settings.gameMode) || "rapid";
+    const dip = gm === "diplomacy";
+    const teams = stt.mode === "teams";
+    return { gm, dip, teams, allowAll: gm === "rapid", allowSide: teams || dip };
+  }
 
   EMOJIS.forEach((e) => { const b = document.createElement("button"); b.textContent = e; b.onclick = () => send(e); $("chatEmojis").appendChild(b); });
   const toggle = () => {
@@ -3791,14 +3864,14 @@ const ChatUI = (() => {
     }
   };
   const barChat = document.getElementById("barChat"); if (barChat) barChat.onclick = toggle;
-  $("chatSend").onclick = () => { send($("chatInput").value); $("chatInput").value = ""; };
+  $("chatSend").onclick = () => { if (send($("chatInput").value)) $("chatInput").value = ""; };
   $("chatInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("chatSend").click(); });
 
   function line(html, cls) {
     const d = document.createElement("div"); if (cls) d.className = cls;
     if (typeof html === "string") d.textContent = html; else d.append(...html);
     const log = $("chatLog"); log.appendChild(d);
-    while (log.children.length > 60) log.removeChild(log.firstChild);
+    while (log.children.length > 80) log.removeChild(log.firstChild);
     log.scrollTop = 1e9;
   }
   function floatEmoji(text, name) {
@@ -3807,62 +3880,116 @@ const ChatUI = (() => {
     f.textContent = text; const sm = document.createElement("small"); sm.textContent = name; f.appendChild(sm);
     document.body.appendChild(f); setTimeout(() => f.remove(), 2500);
   }
-  // recipient list: every other HUMAN player in this match (bots can't read messages)
+  // recipient list: channel option(s) allowed in this mode + every other HUMAN player in this match
   function refreshTo() {
     const sel = $("chatTo"), cur = sel.value;
+    const mi = chatModeInfo();
     const ps = (state && state.players) || {};
     const want = Object.keys(ps).filter((id) => id !== myId && !ps[id].isBot && ps[id].alive !== false);
-    const sig = want.join("|") + "#" + want.map((id) => ps[id].name).join("|");
-    if (sel.dataset.sig === sig) return; sel.dataset.sig = sig;
-    sel.innerHTML = '<option value="">🌐 Everyone</option>' + want.map((id) => `<option value="${id}">🔒 ${String(ps[id].name || ps[id].displayName || "Player").replace(/[<>&"]/g, "")}</option>`).join("");
-    sel.value = want.includes(cur) ? cur : "";
-    sel.onchange();
+    const sig = [mi.gm, mi.allowAll, mi.allowSide, want.join("|"), want.map((id) => ps[id].name || ps[id].displayName || "").join("|")].join("#");
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig;
+      sel.replaceChildren();
+      const opts = [];
+      if (mi.allowAll) opts.push(["all", "🌐 Everyone"]);
+      if (mi.allowSide) opts.push(["side", mi.dip ? "🕊️ My side" : "👥 Team"]);
+      want.forEach((id) => opts.push(["pm:" + id, "🔒 " + String(ps[id].name || ps[id].displayName || "Player")]));
+      if (!opts.length) opts.push(["", "No channel available"]);
+      opts.forEach(([val, text]) => { const o = document.createElement("option"); o.value = val; o.textContent = text; sel.appendChild(o); });
+      const vals = opts.map((o) => o[0]);
+      const def = mi.allowAll ? "all" : (mi.allowSide ? "side" : (vals[0] || ""));
+      sel.value = vals.includes(cur) ? cur : def;
+    } else if (!sel.value && sel.options.length) {
+      sel.value = sel.options[0].value;
+    }
+    syncPicker();
   }
-  $("chatTo").onchange = () => {
-    const priv = !!$("chatTo").value; $("chatTo").classList.toggle("pm", priv);
-    $("chatInput").placeholder = priv ? "Private message..." : "Say something...";
-  };
+  function syncPicker() {
+    const sel = $("chatTo"), v = sel.value, mi = chatModeInfo();
+    const isPm = v.startsWith("pm:"), isSide = v === "side";
+    sel.classList.toggle("pm", isPm); sel.classList.toggle("side", isSide);
+    $("chatInput").placeholder = isPm ? "Private message..." : isSide ? (mi.dip ? "Message your side..." : "Message your team...") : v === "all" ? "Say something..." : "Pick a player to message...";
+  }
+  $("chatTo").onchange = syncPicker;
   const nameOf = (id) => { const p = state && state.players && state.players[id]; return (p && (p.name || p.displayName)) || "Player"; };
   function add(m) {
     if (!m || typeof m.text !== "string") return;
-    const mine = m.id === myId, priv = !!m.to;
-    if (priv && !mine && m.to !== myId) return;            // a private message is only shown to its sender and receiver
+    if (m.id && seen.has(m.id)) return;
+    if (m.id) seen.add(m.id);
+    const mine = m.from === myId, priv = m.audience === "pm", side = m.audience === "side";
+    if (priv && !mine && m.to !== myId && m.from !== myId) return;   // PM: only sender and receiver ever get it
     const who = document.createElement("b"), txt = document.createElement("span"); txt.textContent = m.text;
     if (priv) {
-      who.textContent = mine ? `🔒 You → ${nameOf(m.to)}: ` : `🔒 ${m.name || "Player"} → you: `; who.style.color = "#d9b8ff";
+      who.textContent = mine ? `🔒 You → ${nameOf(m.to)}: ` : `🔒 ${m.name || nameOf(m.from)} → you: `; who.style.color = "#d9b8ff";
       line([who, txt], "pmline");
+    } else if (side && m.audience === "side") {
+      const mi = chatModeInfo();
+      who.textContent = `[${mi.dip ? "Side" : "Team"}] ${m.name || nameOf(m.from)}: `; who.style.color = "#7fd6c8";
+      line([who, txt], "sideline");
     } else {
-      who.textContent = (m.name || "Player") + ": "; who.style.color = m.color || "#f2c96b";
+      who.textContent = (m.name || nameOf(m.from)) + ": "; who.style.color = "#f2c96b";
       line([who, txt]);
     }
     if (ready && !mine) {
       SFX.chat();
-      if (!priv && m.text.length <= 8 && !/[A-Za-z0-9]/.test(m.text)) floatEmoji(m.text, m.name || "");
-      if (!open) { unread++; $("chatBadge").textContent = unread; $("chatBadge").style.display = "block"; $("chatBadge").style.background = priv ? "#9b59b6" : "#cf4a37"; }
+      if (m.audience === "all" && m.text.length <= 8 && !/[A-Za-z0-9]/.test(m.text)) floatEmoji(m.text, m.name || "");
+      if (!open) { unread++; $("chatBadge").textContent = unread; $("chatBadge").style.display = "block"; $("chatBadge").style.background = priv ? "#9b59b6" : side ? "#2e8b80" : "#cf4a37"; }
     }
-    if (ready && mine && !priv && m.text.length <= 8 && !/[A-Za-z0-9]/.test(m.text)) floatEmoji(m.text, "You");
+    if (ready && mine && m.audience === "all" && m.text.length <= 8 && !/[A-Za-z0-9]/.test(m.text)) floatEmoji(m.text, "You");
   }
   function send(text) {
-    text = (text || "").trim().slice(0, 120);
-    if (!text || !ref || Date.now() - lastSend < 700) return;
+    text = (text || "").trim().slice(0, 240);
+    if (!text || !active || !socket || !roomId) return false;
+    if (Date.now() - lastSend < 450) return false;
+    const v = $("chatTo").value || "";
+    let audience = "pm", to = null;
+    if (v === "all") audience = "all";
+    else if (v === "side") audience = "side";
+    else if (v.startsWith("pm:")) to = v.slice(3);
+    if (audience === "pm" && (!to || to === myId)) return false;
     lastSend = Date.now();
-    const me = (state && state.players && state.players[myId]) || {};
-    const name = me.name || me.displayName || (typeof currentProfile !== "undefined" && currentProfile && currentProfile.displayName) || "Player";
-    const to = $("chatTo").value || null;
-    const msg = { id: myId, name, color: me.color || "#f2c96b", text, t: firebase.database.ServerValue.TIMESTAMP }; if (to) msg.to = to;
-    db.ref("chats/" + roomId).push(msg)
-      .catch(() => line("Chat is blocked by your Firebase rules - see the \"chats\" rule fix.", "sys"));
+    socket.emit("chatSend", { roomId, text, audience, to });
+    return true;
   }
-  function stop() { if (ref) { ref.off(); ref = null; } active = false; root.style.display = "none"; open = false; $("chatPanel").style.display = "none"; const bb = document.getElementById("barChat"); if (bb) bb.classList.remove("on"); }
+  function stop() {
+    active = false; root.style.display = "none"; open = false; $("chatPanel").style.display = "none";
+    const bb = document.getElementById("barChat"); if (bb) bb.classList.remove("on");
+    seen = new Set(); pendingLive = []; historyLoaded = false;
+  }
   function start() {
     stop();
-    if (typeof db === "undefined" || !db || !roomId) return;
+    if (!socket || !roomId) return;
     active = true; ready = false; unread = 0; $("chatLog").innerHTML = ""; $("chatBadge").style.display = "none";
-    ref = db.ref("chats/" + roomId).limitToLast(40);
-    ref.on("child_added", (snap) => add(snap.val()), () => line("Chat unavailable (database rules).", "sys"));
-    setTimeout(() => { ready = true; }, 1500);
-    line("Chat connected. Pick a player in \"To:\" to message them privately.", "sys");
+    seen = new Set(); pendingLive = []; historyLoaded = false;
     $("chatTo").dataset.sig = ""; refreshTo();
+    line("Chat connected. " + (chatModeInfo().dip ? "Diplomacy: use your side channel or a private message." : "Pick a channel or a player in \"To:\"."), "sys");
+    socket.emit("chatHistory", { roomId });
+    setTimeout(() => { ready = true; }, 1200);
+  }
+  // Server-relayed chat events (registered once; each checks that it belongs to the active room)
+  if (socket) {
+    socket.on("chatMessage", (d) => {
+      if (!active || !d || d.roomId !== roomId || !d.message) return;
+      if (!historyLoaded) { pendingLive.push(d.message); if (pendingLive.length > 40) pendingLive.shift(); return; }
+      add(d.message);
+    });
+    socket.on("chatHistory", (d) => {
+      if (!active || !d || d.roomId !== roomId || !Array.isArray(d.messages)) return;
+      historyLoaded = true;
+      $("chatLog").innerHTML = "";
+      line("Chat connected. " + (chatModeInfo().dip ? "Diplomacy: use your side channel or a private message." : "Pick a channel or a player in \"To:\"."), "sys");
+      const hist = d.messages;
+      seen = new Set(hist.map((m) => m.id).filter(Boolean));
+      hist.forEach(add);
+      const extra = pendingLive.filter((m) => !(m.id && seen.has(m.id)));
+      pendingLive = [];
+      extra.forEach(add);
+    });
+    socket.on("chatError", (d) => {
+      if (!active) return;
+      const msg = (d && d.message) || "Message not sent.";
+      line(msg, "sys");
+    });
   }
   setInterval(() => {
     if (active && open) refreshTo();
@@ -4239,6 +4366,7 @@ function releaseMyStates(st) {
       <div class="sum" id="trSum"></div>
       <div class="row"><button class="tno" id="trCancel">Close</button><button id="trSend">Send Offer</button></div>`;
     panel.style.display = "block";
+    if (state.gameMode === "diplomacy") note("🕊️ Diplomacy: one trade offer per player per round — offers expire at the end of the round. Accepted trades cancel queued orders involving traded states.", "info");
     panel.querySelector("#trPartner").onchange = () => { selGet = new Set(); renderChips(); };
     panel.querySelector("#trX").onclick = closePanel; panel.querySelector("#trCancel").onclick = closePanel;
     panel.querySelector("#trGT").oninput = renderChips; panel.querySelector("#trRT").oninput = renderChips;
@@ -4433,7 +4561,11 @@ function releaseMyStates(st) {
   let pLastState = null;
   let pSpyMode = false;      // Shadow War: next tap on a state uses a spy
   let pInfo = { round: 1, maxRounds: 25, maxOrders: 3, endsAt: 0, skew: 0, keyCities: [], capitals: {}, keyHold: {}, protectionRounds: 3,
-    shadow: false, spiesLeft: 0, spiesPerPlayer: 0, spied: {}, visible: null, myCapital: null, myCapitalChosen: false };
+    shadow: false, spiesLeft: 0, spiesPerPlayer: 0, spied: {}, visible: null, myCapital: null, myCapitalChosen: false,
+    peace: null, winStates: 0 };
+  // Diplomacy is the planned mode with the 50% share win condition + peace pacts
+  const isDiplomacy = () => !!(state && (state.gameMode === "diplomacy" || (state.settings && state.settings.gameMode === "diplomacy")));
+  const playersOfSide = (side) => Object.keys((state && state.players) || {}).filter((pid) => sideKeyOf(pid) === String(side));
 
   // ---------- styles ----------
   const st = document.createElement("style");
@@ -4485,6 +4617,19 @@ function releaseMyStates(st) {
     background:rgba(140,120,255,.16); border:1px solid rgba(160,145,255,.55); color:#e4dcff; }
   #opSpyBtn.on { background:linear-gradient(180deg,#a99bff,#7d6cf0); color:#141225; border-color:rgba(255,255,255,.6); }
   #opSpyBtn:disabled { opacity:.42; filter:none; }
+  #ordersPanel .opPeace { display:none; flex-direction:column; gap:5px; padding:7px 8px; border-radius:9px;
+    background:rgba(79,179,165,.08); border:1px solid rgba(79,179,165,.32); font-size:10.5px; line-height:1.4; color:var(--parchment); }
+  #ordersPanel .opPeace .pcTitle { font-size:10px; font-weight:800; letter-spacing:.5px; text-transform:uppercase; color:#9fe0d5; }
+  #ordersPanel .opPeace .pcHint { color:var(--muted); font-size:10px; }
+  #ordersPanel .opPeace .pcWarn { color:#ffb3a8; }
+  #ordersPanel .opPeace .pcGood { color:#9fe0d5; }
+  #ordersPanel .opPeace .pcRow { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+  #ordersPanel .opPeace .pcRow > span { flex:1 1 100%; min-width:0; overflow-wrap:anywhere; }
+  #ordersPanel .opPeace .pcBtn { flex:1 1 0; width:auto; min-width:0; min-height:30px; padding:4px 6px; margin:0; font-size:10.5px; letter-spacing:0; border-radius:7px;
+    background:rgba(255,255,255,.07); border:1px solid rgba(159,224,213,.45); color:var(--parchment); }
+  #ordersPanel .opPeace .pcBtn.yes { background:linear-gradient(180deg,#7fd6c8,#3f9c8e); color:#0b1a18; font-weight:800; border-color:rgba(255,255,255,.45); }
+  #ordersPanel .opPeace .pcBtn:disabled { opacity:.45; }
+  #ordersPanel .opPeace select { flex:1 1 60px; width:auto; min-width:0; max-width:100%; box-sizing:border-box; padding:5px 6px; border-radius:7px; border:1px solid rgba(79,179,165,.4); background:#151a24; color:#ece3cc; font-size:11px; outline:none; }
   #roundFlash { position:fixed; z-index:60; left:50%; top:98px; transform:translateX(-50%) translateY(-8px); width:min(92vw, 430px); display:none; pointer-events:none;
     padding:10px 12px 11px; border-radius:12px; text-align:left; font-family:'Inter',sans-serif;
     background:linear-gradient(180deg, rgba(24,30,44,.97), rgba(13,17,26,.97)); border:1px solid rgba(242,201,107,.5); box-shadow:0 14px 40px rgba(0,0,0,.6); }
@@ -4513,6 +4658,7 @@ function releaseMyStates(st) {
     </div>
     <div class="opBody">
       <div class="opHold" id="opHold"></div>
+      <div class="opPeace" id="opPeace"></div>
       <div class="opCap" id="opCapBox"></div>
       <div class="opList" id="opList"></div>
       <div class="opStatus" id="opStatus"></div>
@@ -4591,7 +4737,7 @@ function releaseMyStates(st) {
     const u = 1 / V.k, now = performance.now();
     const keySet = new Set(pInfo.keyCities || []);
     const capOwner = {};
-    Object.keys(pInfo.capitals || {}).forEach((pid) => { capOwner[pInfo.capitals[pid]] = pid; });
+    if (!isDiplomacy()) Object.keys(pInfo.capitals || {}).forEach((pid) => { capOwner[pInfo.capitals[pid]] = pid; });   // Diplomacy has no capital mechanic
     // queued orders (mine only - opponents' orders stay hidden until resolution)
     pOrders.forEach((o) => {
       if (o.from === undefined || o.to === undefined || !state.countries[o.from] || !state.countries[o.to]) return;
@@ -4697,6 +4843,73 @@ function releaseMyStates(st) {
   function myRemaining(pid) {   // troops a state can commit right now
     return Math.max(0, ((state.troops[pid] || 0) || 0) - 1);
   }
+  // ---------- Diplomacy: peace pacts section of the Orders panel ----------
+  const sideLabel = (side) => {
+    const ids = playersOfSide(side);
+    return sideNames(side, ids.length ? ids : [side]);
+  };
+  function renderPeacePanel(playing, dip) {
+    const box = $("opPeace");
+    const p = state.planned;
+    const pc = pInfo.peace;
+    if (!dip || !p) { if (box.style.display !== "none" || box.innerHTML) { box.style.display = "none"; box.innerHTML = ""; } return; }
+    box.style.display = "flex";
+    const round = p.round || 1;
+    const nextRound = round + 1;
+    const totalN = Object.keys(state.owners || {}).length;
+    const need = pInfo.winStates || Math.ceil(totalN / 2);
+    const out = [];
+    out.push(`<div class="pcTitle">🕊️ Peace pacts</div>`);
+    if (!pc || !pc.enabled) {
+      out.push(`<div class="pcHint">Peace pacts are turned off in this match. Win by holding ${need} of ${totalN} states at the end of a round.</div>`);
+      box.innerHTML = out.join("");
+      return;
+    }
+    const mySide = pc.mySide || sideKeyOf(myId);
+    const pactRounds = pc.pactRounds || 3;
+    if (pc.penaltyRound === round) out.push(`<div class="pcWarn">⚠️ Pact breach penalty: your side gains 0 troops at the end of this round.</div>`);
+    const pacts = pc.pacts || [];
+    const props = pc.proposals || [];
+    if (pacts.length) {
+      out.push(`<div class="pcGood">Your pacts:</div>`);
+      pacts.forEach((pt) => {
+        const st = pt.inForce ? `in force · rounds ${pt.startRound}–${pt.endRound}` : `starts round ${pt.startRound} · ends after round ${pt.endRound}`;
+        out.push(`<div class="pcRow"><span>🤝 <b>${escHtml(sideLabel(pt.partner))}</b> — ${escHtml(st)}</span></div>`);
+      });
+    }
+    props.filter((pr) => pr.incoming).forEach((pr) => {
+      out.push(`<div class="pcRow"><span>📜 <b>${escHtml(sideLabel(pr.from))}</b> proposes a ${pactRounds}-round peace pact (rounds ${nextRound}–${nextRound + pactRounds - 1}).</span>` +
+        (playing ? `<button type="button" class="pcBtn yes" data-pact-act="accept" data-pact-id="${pr.id}">Accept</button><button type="button" class="pcBtn" data-pact-act="decline" data-pact-id="${pr.id}">Decline</button>` : "") + `</div>`);
+    });
+    props.filter((pr) => !pr.incoming).forEach((pr) => {
+      out.push(`<div class="pcRow"><span>⏳ Waiting for <b>${escHtml(sideLabel(pr.to))}</b> to answer your peace proposal…</span></div>`);
+    });
+    if (playing) {
+      // possible partners: active sides without a pact covering the next round and without a pending proposal
+      const sides = new Set();
+      Object.keys(state.players || {}).forEach((pid) => {
+        if (state.players[pid] && state.players[pid].alive !== false) sides.add(sideKeyOf(pid));
+      });
+      sides.delete(mySide);
+      const covered = (s) => pacts.some((pt) => pt.partner === s && pt.startRound <= nextRound && pt.endRound >= nextRound);
+      const pending = (s) => props.some((pr) => (pr.from === s && pr.to === mySide) || (pr.from === mySide && pr.to === s));
+      const cands = Array.from(sides).filter((s) => !covered(s) && !pending(s));
+      if (cands.length) {
+        out.push(`<div class="pcRow"><select id="opPactPick" aria-label="Pick a side to propose peace to">` +
+          cands.map((s) => `<option value="${escHtml(s)}">${escHtml(sideLabel(s))}</option>`).join("") + `</select>` +
+          `<button type="button" class="pcBtn yes" data-pact-act="propose" style="flex:0 0 auto;padding:5px 10px;">🕊️ Propose</button></div>`);
+      }
+    }
+    out.push(`<div class="pcHint">Pacts are private and last ${pactRounds} rounds. Attacking a partner breaks the pact publicly: the breaker gains no growth at the end of the next round.</div>`);
+    box.innerHTML = out.join("");
+  }
+  // Active pact with the side owning `ownerId`? (attacking them is a breach)
+  function activePactWith(ownerId, round) {
+    const pc = pInfo.peace;
+    if (!pc || !pc.enabled || !ownerId) return null;
+    const sk = sideKeyOf(ownerId);
+    return (pc.pacts || []).find((pt) => pt.partner === sk && pt.inForce && round >= pt.startRound && round <= pt.endRound) || null;
+  }
   function renderPanel() {
     if (!isPlanned() || !state.planned || gameDiv.style.display !== "flex") { setPanelVisible(false); return; }
     const p = state.planned;
@@ -4706,9 +4919,20 @@ function releaseMyStates(st) {
     $("opRound").textContent = p.round;
     $("opMax").textContent = "/" + p.maxRounds;
     const sh = !!p.shadow;
+    const dip = isDiplomacy();
     const eliminatedMe = !!(state.players[myId] && state.players[myId].alive === false);
     let hold;
-    if (sh) {
+    if (dip) {
+      // Diplomacy: expansion phase, share-of-map win condition, growth
+      const mineN = Object.keys(state.owners || {}).filter((c) => state.owners[c] === myId).length;
+      const totalN = Object.keys(state.owners || {}).length;
+      const need = pInfo.winStates || Math.ceil(totalN / 2);
+      hold = `🕊️ Your states <b>${mineN}</b> · win by holding <b>${need}</b> of ${totalN} states at the end of a round`;
+      if (p.round <= (pInfo.protectionRounds || 3)) hold += `<br>🛡️ Expansion rounds — no attacks on other players in rounds 1–${pInfo.protectionRounds || 3}`;
+      else hold += `<br>⚔️ Attacks on other players are open · every owned state gains +2 each round (max 30)`;
+      if (eliminatedMe) hold += `<br><span class="warn">☠️ You lost all your states — you are eliminated and watching the diplomacy.</span>`;
+      else if (pInfo.peace && pInfo.peace.penaltyRound === p.round) hold += `<br><span class="warn">⚠️ Your side broke a peace pact: no growth at the end of this round.</span>`;
+    } else if (sh) {
       // Shadow War: capital, spies, expansion phase
       const capTxt = (pInfo.myCapital !== null && pInfo.myCapital !== undefined && state.countries[pInfo.myCapital])
         ? escHtml(cname(pInfo.myCapital)) : (p.round === 1 ? "not chosen yet" : "—");
@@ -4754,6 +4978,7 @@ function releaseMyStates(st) {
       spyBtn.classList.toggle("on", pSpyMode);
       spyBtn.textContent = pSpyMode ? "🕵️ Tap a state to spy on it (tap again to cancel)" : `🕵️ Spy — reveal a state's troops (${left} left this match)`;
     } else { spyRow.style.display = "none"; if (!sh) pSpyMode = false; }
+    renderPeacePanel(playing, dip);
     // orders list
     const list = $("opList");
     if (!pOrders.length) {
@@ -4823,7 +5048,9 @@ function releaseMyStates(st) {
     pOrders.push({ type: chk.type, from, to, amount: amt });
     selected = null;
     SFX.select();
-    flashNote(`Order added: ${chk.type === "attack" ? "attack" : "reinforce"} ${cname(from)} → ${cname(to)} with ${amt} troops · ${pOrders.length}/${maxOrders} orders`);
+    const breachPact = (chk.type === "attack" && state.owners[to] && activePactWith(state.owners[to], state.planned.round)) || null;
+    flashNote(`Order added: ${chk.type === "attack" ? "attack" : "reinforce"} ${cname(from)} → ${cname(to)} with ${amt} troops · ${pOrders.length}/${maxOrders} orders` +
+      (breachPact ? ` · ⚠️ This attacks a peace partner (${sideLabel(breachPact.partner)}): breaking the pact is announced and costs your side all growth at the end of next round!` : ""));
     syncOrders();
     renderPanel(); draw();
     return true;
@@ -4920,9 +5147,31 @@ function releaseMyStates(st) {
     renderPanel(); draw();
   };
   $("opToggle").onclick = () => { pCollapsed = !pCollapsed; SFX.click(); applyCollapsed(); };
+  // Diplomacy: peace pact buttons in the panel (propose / accept / decline)
+  $("opPeace").addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest("[data-pact-act]") : null;
+    if (!b || !socket || !roomId || !state.planned) return;
+    const act = b.dataset.pactAct;
+    if (!state.planned.roundEndsAt || gamePhase !== "play" || surrendered) { SFX.denied(); return; }
+    if (act === "propose") {
+      const sel = $("opPactPick");
+      const side = sel && sel.value;
+      if (!side) return;
+      SFX.click();
+      socket.emit("proposePact", { roomId, side });
+      flashNote(`🕊️ Peace proposal sent to ${sideLabel(side)}…`);
+    } else if (act === "accept" || act === "decline") {
+      const id = Number(b.dataset.pactId);
+      if (!Number.isFinite(id)) return;
+      SFX.click();
+      socket.emit("respondPact", { roomId, id, accept: act === "accept" });
+      flashNote(act === "accept" ? "🤝 Accepting the peace proposal…" : "🚫 Declining the peace proposal…");
+    }
+  });
 
   // ---------- round result summary ----------
   function winText(reason, mine) {
+    if (reason === "share") return mine ? "control half the map — Diplomacy victory!" : "controls half the map.";
     if (reason === "key_cities") return mine ? "you held 3 key cities for 3 rounds — victory!" : "key cities held for 3 rounds.";
     if (reason === "round_limit") return mine ? "you win the round-25 tiebreak!" : "wins the round-25 tiebreak.";
     if (reason === "draw") return "draw.";
@@ -4971,6 +5220,32 @@ function releaseMyStates(st) {
     if (pInfo.shadow) {
       const ms = result && result.scores && result.scores[mySide];
       if (ms) lines.push(["info", `🗺️ Your side: ${ms.states} state${ms.states === 1 ? "" : "s"}${typeof ms.troops === "number" ? ` · ${ms.troops} troops` : ""}`]);
+    } else if (isDiplomacy()) {
+      const ms = result && result.scores && result.scores[mySide];
+      if (ms) lines.push(["info", `🗺️ Your side: ${ms.states} state${ms.states === 1 ? "" : "s"} · ${ms.troops} troops${pInfo.winStates ? ` · ${pInfo.winStates} needed to win` : ""}`]);
+      // Diplomacy pact events are already filtered per viewer by the server:
+      // breaches + penalties are public, the rest only reach the two sides involved.
+      const label = (k) => sideNames(k, playersOfSide(k));
+      ((result && result.pactEvents) || []).forEach((e) => {
+        if (e.t === "broken") {
+          if (e.breaker === mySide) lines.push(["bad", `💥 Your side broke the peace pact with ${label(e.victim)} by attacking ${cname(e.state)}${e.by && e.by !== myId ? " (" + pnameOf(e.by) + ")" : ""} — your side gains no growth at the end of round ${e.penaltyRound}.`]);
+          else if (e.victim === mySide) lines.push(["bad", `💥 ${label(e.breaker)} broke your peace pact by attacking ${cname(e.state)}${e.by ? " (" + pnameOf(e.by) + ")" : ""} — they gain no growth at the end of round ${e.penaltyRound}.`]);
+          else lines.push(["info", `💥 ${label(e.breaker)} broke a peace pact with ${label(e.victim)} at ${cname(e.state)} — ${label(e.breaker)} gains no growth at the end of round ${e.penaltyRound}.`]);
+        } else if (e.t === "penalty") {
+          if (e.side === mySide) lines.push(["bad", `⚠️ Pact breach penalty: your side gained no growth at the end of this round.`]);
+          else lines.push(["info", `⚠️ ${label(e.side)} gained no growth this round (pact breach penalty).`]);
+        } else if (e.t === "expired") {
+          lines.push(["info", `🕊️ Peace pact between ${label(e.a)} and ${label(e.b)} expired.`]);
+        } else if (e.t === "ended") {
+          lines.push(["info", `🕊️ Peace pact ended — a side was eliminated.`]);
+        } else if (e.t === "proposalExpired") {
+          lines.push(["info", `⌛ Peace proposal from ${label(e.a)} to ${label(e.b)} expired unanswered.`]);
+        } else if (e.t === "signed") {
+          lines.push(["good", `🤝 Peace pact with ${label(e.a === mySide ? e.b : e.a)}: rounds ${e.startRound}–${e.endRound}.`]);
+        } else if (e.t === "declined") {
+          lines.push(["info", `🚫 ${label(e.b)} declined ${label(e.a)}'s peace proposal.`]);
+        }
+      });
     } else {
       if (kh[mySide]) {
         const k = kh[mySide];
@@ -4988,7 +5263,8 @@ function releaseMyStates(st) {
     else if (w && w.side) {
       const ids = (result.scores && result.scores[w.side] && result.scores[w.side].players) || [];
       const mine = w.side === mySide;
-      if (w.reason === "key_cities") title = `Round ${round} — key cities held!`;
+      if (w.reason === "share") title = `Round ${round} — half the map!`;
+      else if (w.reason === "key_cities") title = `Round ${round} — key cities held!`;
       else if (w.reason === "round_limit") title = `Round ${round} — tiebreak`;
       else title = `Round ${round} — last side standing`;
       lines.push([mine ? "good" : "bad", mine ? `🏆 ${winText(w.reason, true)}` : `${sideNames(w.side, ids)} ${winText(w.reason, false)}`]);
@@ -5059,6 +5335,54 @@ function releaseMyStates(st) {
       }
       renderPanel(); draw();
     });
+    // Diplomacy: answer to my own proposePact / respondPact
+    socket.on("pactResult", (d) => {
+      if (!isPlanned() || !isDiplomacy()) return;
+      if (d && d.ok) {
+        SFX.select();
+        if (d.action === "propose") flashNote(`🕊️ Peace proposal sent to ${sideLabel(d.to)} — waiting for their answer.`);
+        else if (d.t === "signed") flashNote(`🤝 Peace pact signed: rounds ${d.startRound}–${d.endRound}.`);
+        else if (d.t === "declined") flashNote("🚫 Peace proposal declined.");
+      } else {
+        SFX.denied();
+        flashNote("⚠️ " + ((d && d.message) || "That pact action failed."));
+      }
+      renderPanel(); draw();
+    });
+    // Diplomacy: pact updates involving my side (proposals, signed, declined, ended, expired)
+    socket.on("pactUpdate", (d) => {
+      if (!isPlanned() || !isDiplomacy() || !d || !state || !state.planned) return;
+      const pc = state.planned.peace;
+      if (!pc) return;
+      const mySide = pc.mySide || sideKeyOf(myId);
+      const mine = (k) => k === mySide;
+      if (d.t === "proposed") {
+        if (d.to === mySide && d.from !== mySide) { SFX.select(); flashNote(`🕊️ ${sideLabel(d.from)} proposes a ${pc.pactRounds || 3}-round peace pact — accept or decline it in the Orders panel.`); }
+      } else if (d.t === "signed") {
+        if (mine(d.a) || mine(d.b)) { SFX.select(); flashNote(`🤝 Peace pact signed with ${sideLabel(mine(d.a) ? d.b : d.a)}: rounds ${d.startRound}–${d.endRound}.`); }
+      } else if (d.t === "declined") {
+        // a = proposer, b = the side that answered
+        if (mine(d.a)) flashNote(`🚫 ${sideLabel(d.b)} declined your peace proposal.`);
+        else if (mine(d.b)) flashNote(`🚫 You declined ${sideLabel(d.a)}'s peace proposal.`);
+      } else if (d.t === "ended") {
+        if (mine(d.a) || mine(d.b)) flashNote(`🕊️ Your peace pact with ${sideLabel(mine(d.a) ? d.b : d.a)} ended — that side was eliminated.`);
+      }
+      renderPanel(); draw();
+    });
+    // Diplomacy: a trade changed ownership and cancelled queued orders involving the traded states
+    socket.on("ordersUpdated", (d) => {
+      if (!isPlanned() || !d || d.reason !== "trade") return;
+      if (d.round !== undefined && d.round !== pRound) return;
+      pLocked = !!d.locked; pLockedTry = false;
+      pOrders = Array.isArray(d.orders) ? d.orders.map((o) => ({ type: o.type, from: o.from, to: o.to, amount: o.amount })) : [];
+      if (d.cancelled) {
+        SFX.denied();
+        flashNote(`🔄 A trade moved your states — ${d.cancelled} queued order${d.cancelled === 1 ? "" : "s"} cancelled. Review your orders and lock in again.`);
+      } else {
+        flashNote("🔄 A trade moved your states — check your orders, then lock in again.");
+      }
+      renderPanel(); draw();
+    });
   }
 
   // ---------- hooks called from the main game script ----------
@@ -5079,13 +5403,14 @@ function releaseMyStates(st) {
     if (ps) {
       pInfo = Object.assign(pInfo, {
         round: ps.round, maxRounds: ps.maxRounds, maxOrders: ps.maxOrders, endsAt: ps.roundEndsAt || 0, skew: 0,
-        keyCities: ps.keyCities || [], capitals: ps.capitals || {}, keyHold: ps.keyHold || {}, protectionRounds: ps.protectionRounds || 3
+        keyCities: ps.keyCities || [], capitals: ps.capitals || {}, keyHold: ps.keyHold || {}, protectionRounds: ps.protectionRounds || 3,
+        peace: ps.peace || null, winStates: ps.winStates || 0
       });
       syncShadowInfo(ps);
       pRound = ps.round || 1; pLockedBy = ps.locked || [];
       setPanelVisible(true);
       renderPanel();
-      if (typeof turnInfo !== "undefined") turnInfo.textContent = (ps.shadow ? "Shadow War" : "Mastermind") + " · read the rules, then press Let's Play";
+      if (typeof turnInfo !== "undefined") turnInfo.textContent = (ps.shadow ? "Shadow War" : isDiplomacy() ? "Diplomacy" : "Mastermind") + " · read the rules, then press Let's Play";
     } else {
       syncShadowInfo(null);
       setPanelVisible(false);
@@ -5108,6 +5433,8 @@ function releaseMyStates(st) {
     pInfo.skew = (p.serverNow || Date.now()) - Date.now();
     pInfo.keyCities = p.keyCities || []; pInfo.capitals = p.capitals || {}; pInfo.keyHold = p.keyHold || {};
     pInfo.protectionRounds = p.protectionRounds || 3;
+    pInfo.peace = p.peace || null;
+    pInfo.winStates = p.winStates || 0;
     syncShadowInfo(p);
     pLockedBy = Array.isArray(p.locked) ? p.locked : [];
     if (roundChanged) { pOrders = []; pLocked = false; pLockedTry = false; selected = null; pSpyMode = false; }

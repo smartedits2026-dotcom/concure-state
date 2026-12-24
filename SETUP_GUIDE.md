@@ -52,9 +52,10 @@ Optional environment variables (defaults in parentheses):
 | `RULES_WAIT_MS` (20000) | Max time on the rules screen before the match starts anyway |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
 | `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
+| `DIPLOMACY_ROUND_MS` (60000) | Diplomacy round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v7 shadow: adds Shadow War … on top of v6 mastermind …, v5 setup …`.
-The Shadow War client needs v7: do not publish `index.html` until Render shows `v7 shadow`.
+`GET /version` on this build returns `State Conquest server - v8 diplomacy: adds Diplomacy … on top of v7 shadow …, v6 mastermind …, v5 setup …`.
+The Diplomacy client needs v8: do not publish `index.html` until Render shows `v8 diplomacy`.
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
@@ -76,7 +77,8 @@ Both hosts must serve the same `index.html` as the repo root.
 Menu → **Play Solo** → pick Game Mode, Bots (1–5), Countries (18 / 24 / 30 / 36), Map, Bot difficulty →
 **Start Solo Game** → rules screen → **Let's Play**.
 
-- **Rapid**, **Mastermind** and **Shadow War** are enabled in this build; Diplomacy shows **Coming soon**.
+- **Rapid**, **Mastermind**, **Shadow War** and **Diplomacy** are all enabled in this build.
+- **Diplomacy** needs at least 3 sides: Solo offers 2–5 bots; Custom/Quick Free For All offers 3–6 players; Team Up offers only 3 teams of 2 (6 players). A Peace pacts On/Off toggle is available in Solo and Custom (on by default).
 - 18 countries is disabled for 5–6 players (pick 24/30/36); the server enforces the same rule.
 - Your last choices are remembered on the device (`sc_setup` in localStorage) and restored on reload.
 - You should get 1 human + N bots with equal starting armies, one state each (Shadow War: **2 adjacent
@@ -97,7 +99,8 @@ players, bots to add, countries, map, bot difficulty) → **Create Match** → s
 
 - The **host** can edit every setting inside the lobby; other players see a read-only summary that
   updates live. Non-host changes and non-host start attempts are rejected by the server.
-- Team Up only allows totals that are a multiple of the team size (e.g. 2/team → 4 or 6 players).
+- Team Up only allows totals that are a multiple of the team size (e.g. 2/team → 4 or 6 players); Diplomacy Team Up is only 3 teams of 2 (6 players).
+- Diplomacy lobbies need at least 3 sides and have a host-controlled **Peace pacts** On/Off setting (on by default).
 - Bots to add are capped by the slots left after humans join; the host presses **Start Match**.
 - Joining with a bad/expired code shows an error and keeps you on the setup screen.
 
@@ -185,11 +188,40 @@ deterministic planned-orders engine as Mastermind, with these differences:
 - **Bots** follow the same rules: they pick a capital in round 1, sometimes spend spies on hidden
   enemy states near their own land, and never attack players in rounds 1–3.
 
+### Diplomacy (peace pacts + shared map majority)
+
+Pick **Diplomacy** on any setup screen. It uses the planned-orders engine with these rules:
+
+- **Rounds**: 60 s each (server `DIPLOMACY_ROUND_MS`), **2 orders per round**, full map (no fog,
+  no key cities, no capital mechanic). Every player starts with 1 state / 10 troops. Rounds 1–3 are
+  expansion rounds (no attacks on other players); from round 4 you may attack neighbours.
+  Deterministic combat: `attackers × 5 > defenders × 6` captures; reinforcements resolve first,
+  then opposite-direction border clashes, then multi-attacker largest-first. Every owned state
+  grows +2 per round up to 30.
+- **Sides & win**: Free For All 3–6 players each own a side; Team Up is 3 teams of 2 (6 players).
+  Win by controlling **at least half of all states** at the end of a round (checked before the
+  round-25 fallback). Normal elimination applies; if no side reaches half the map, after round 25
+  the most states → most troops → draw decides.
+- **Peace pacts** (host toggle, default on): bilateral between two sides, proposed during planning
+  by any member and accepted/declined by any member of the other side. A signed pact starts the
+  next round and lasts 3 rounds; a side may hold pacts with several partners. Pacts and proposals
+  are private to the two sides. Attacking a partner **breaks the pact publicly** and the breaker's
+  side gains **0 troops in the growth step of the next round**. Pacts end when a side is eliminated
+  or surrenders (or the host turns pacts off).
+- **Trading**: one outgoing offer per player per round; offers expire at round end; accepted trades
+  execute immediately and cancel any queued orders involving the traded states. Bots answer offers
+  but never send them.
+- **Chat**: server-relayed over Socket.IO with per-audience filtering (no public channel in
+  Diplomacy: **side chat + private messages**). Rapid keeps Everyone (+ Team) + PMs; other team
+  modes use side chat + PMs; Mastermind/Shadow FFA are PM only. Firebase `chats/` is no longer used.
+- **Bots** follow the same rules (they may propose/accept pacts; difficulty changes decision quality
+  only, never resolution).
+
 Quick server-side smoke tests (no browser) run from the repo root:
 
 ```powershell
-node server/server.js            # then GET http://localhost:3000/version -> v7 shadow
-MASTERMIND_ROUND_MS=5000 SHADOW_ROUND_MS=8000 PORT=3000 node server/server.js   # short rounds for manual testing
+node server/server.js            # then GET http://localhost:3000/version -> v8 diplomacy
+MASTERMIND_ROUND_MS=5000 SHADOW_ROUND_MS=8000 DIPLOMACY_ROUND_MS=8000 PORT=3000 node server/server.js   # short rounds for manual testing
 ```
 
 ## Notes / limitations
@@ -197,9 +229,8 @@ MASTERMIND_ROUND_MS=5000 SHADOW_ROUND_MS=8000 PORT=3000 node server/server.js   
 - Rapid (current rules): continuous +1 troop/sec growth, real-time marching, 90 s opening protection
   where you can only expand into neutral states, then attacks on players (attackers must outnumber
   defenders), last side holding states wins. Team Up teammates share a colour and can reinforce each other.
-- Mastermind and Shadow War are live (see above). Diplomacy is next in the build order; its
-  button unlocks when the server engine lands.
-- Results/history keep the chosen mode (`gameMode`, so `mastermind` and `shadow` are recorded);
+- Mastermind, Shadow War and Diplomacy are all live (see above).
+- Results/history keep the chosen mode (`gameMode`, so `mastermind`, `shadow` and `diplomacy` are recorded);
   summary, rules and round results explain why a planned-orders match ended.
 - Player names are rendered as plain text everywhere in lobbies and history (HTML is never parsed).
 - Accounts are Firebase Auth; stats, games played, history and leaderboard live in the Realtime Database.
