@@ -51,9 +51,10 @@ Optional environment variables (defaults in parentheses):
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
 | `RULES_WAIT_MS` (20000) | Max time on the rules screen before the match starts anyway |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
+| `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v6 mastermind: planned-orders engine …`.
-The Mastermind client needs v6: do not publish `index.html` until Render shows v6.
+`GET /version` on this build returns `State Conquest server - v7 shadow: adds Shadow War … on top of v6 mastermind …, v5 setup …`.
+The Shadow War client needs v7: do not publish `index.html` until Render shows `v7 shadow`.
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
@@ -75,10 +76,11 @@ Both hosts must serve the same `index.html` as the repo root.
 Menu → **Play Solo** → pick Game Mode, Bots (1–5), Countries (18 / 24 / 30 / 36), Map, Bot difficulty →
 **Start Solo Game** → rules screen → **Let's Play**.
 
-- **Rapid** and **Mastermind** are enabled in this build; Shadow War and Diplomacy show **Coming soon**.
+- **Rapid**, **Mastermind** and **Shadow War** are enabled in this build; Diplomacy shows **Coming soon**.
 - 18 countries is disabled for 5–6 players (pick 24/30/36); the server enforces the same rule.
 - Your last choices are remembered on the device (`sc_setup` in localStorage) and restored on reload.
-- You should get 1 human + N bots with equal starting armies, one state each, spaced across the map.
+- You should get 1 human + N bots with equal starting armies, one state each (Shadow War: **2 adjacent
+  home states** each), spaced across the map.
 
 ### Quick Match
 Menu → **Play Online** (Quick Match) → pick Game Mode, Players, Countries, Map, Bot difficulty →
@@ -145,11 +147,49 @@ Custom).
 - Solo Mastermind: you + 1–5 bots. Bots use the same validator and rules (easy / normal / hard change
   how many orders and how aggressively they commit, and they never attack players in rounds 1–3).
 
+### Shadow War (fog of war + secret capital)
+
+Pick **Shadow War** on any setup screen (Solo, Quick or Custom). It uses the same simultaneous,
+deterministic planned-orders engine as Mastermind, with these differences:
+
+- **Rounds**: 40 s each (server `SHADOW_ROUND_MS`), up to **3 orders per round** (one per state).
+  No key cities, no streak win, **no trading** (the Trade button is hidden and the server rejects
+  trade offers). Same tap-state → target → picker flow, queued-order arrows and 🔒 Lock In.
+- **Home states**: every player starts with **2 adjacent states** holding 10 troops each.
+- **Secret capital**: during round 1 each player picks one of their own states as capital from the
+  **👑 Pick your secret capital** buttons in the Orders panel (can be changed until lock-in).
+  Only you and your teammates see your capital (gold star on the map); enemies never see it. If
+  nobody picks (or a bot does not), the safest own state is auto-picked when round 1 resolves
+  (most neutral neighbours, fewest enemy neighbours, most troops). The capital never moves.
+- **Fog of war**: troop counts are sent only for your states, your team's states and every state
+  adjacent to any of them. Everywhere else the server sends `null`: the map shows ownership and a
+  dashed **?** badge; the state info bar says `troops hidden`. A state's real count appears when
+  you capture it, or for a state you spy on this round. Your own orders/combat only report events
+  on states your side could see before the round resolved.
+- **Spies**: **3 spy uses per player per match** (shared budget across rounds). Press **🕵️ Spy**
+  (free action — not an order; works before or after locking in), then tap any state. The server
+  replies with that state's exact troop count for the current round, shown to your whole side with
+  a cyan 👁 marker; the spied player is not notified. Spying the same state twice in one round
+  is refused (no second spy spent). Reveals last only for the current round.
+- **Combat & growth**: identical to Mastermind (no attacks on other players in rounds 1–3;
+  capture only if `attackers > 1.2 × defenders`; reinforcements first, then border clashes, then
+  largest-first), except **every owned state grows +2 per round up to 30**.
+- **Losing your capital**: if another player captures your capital at resolution you are
+  eliminated at the end of that round — all states you still own become neutral with their current
+  troops (your orders for that round still resolve). Your side fights on with its remaining
+  players. **Last side standing wins.** If the last two sides lose their last capitals in the same
+  round it is a draw. After round 25: most states → most troops → draw.
+- **Spectating / eliminated**: a surrendered player (or a player whose elimination left their side
+  with no states) sees the full map; an eliminated player whose side is still alive keeps that
+  side's fog.
+- **Bots** follow the same rules: they pick a capital in round 1, sometimes spend spies on hidden
+  enemy states near their own land, and never attack players in rounds 1–3.
+
 Quick server-side smoke tests (no browser) run from the repo root:
 
 ```powershell
-node server/server.js            # then GET http://localhost:3000/version -> v6 mastermind
-MASTERMIND_ROUND_MS=5000 PORT=3000 node server/server.js   # short rounds for manual testing
+node server/server.js            # then GET http://localhost:3000/version -> v7 shadow
+MASTERMIND_ROUND_MS=5000 SHADOW_ROUND_MS=8000 PORT=3000 node server/server.js   # short rounds for manual testing
 ```
 
 ## Notes / limitations
@@ -157,9 +197,9 @@ MASTERMIND_ROUND_MS=5000 PORT=3000 node server/server.js   # short rounds for ma
 - Rapid (current rules): continuous +1 troop/sec growth, real-time marching, 90 s opening protection
   where you can only expand into neutral states, then attacks on players (attackers must outnumber
   defenders), last side holding states wins. Team Up teammates share a colour and can reinforce each other.
-- Mastermind is live (see above). Shadow War and Diplomacy are next in the build order; their
-  buttons unlock as each server engine lands.
-- Results/history keep the chosen mode (`gameMode`) and mode name; summary, rules and round results
-  explain why a Mastermind match ended.
+- Mastermind and Shadow War are live (see above). Diplomacy is next in the build order; its
+  button unlocks when the server engine lands.
+- Results/history keep the chosen mode (`gameMode`, so `mastermind` and `shadow` are recorded);
+  summary, rules and round results explain why a planned-orders match ended.
 - Player names are rendered as plain text everywhere in lobbies and history (HTML is never parsed).
 - Accounts are Firebase Auth; stats, games played, history and leaderboard live in the Realtime Database.

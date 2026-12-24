@@ -798,7 +798,7 @@ let rulesCountdown = null;
 // ---- Game modes ---------------------------------------------------------
 // A mode unlocks only when its server rules engine exists; buttons for modes
 // the server does not implement yet are visibly disabled ("Coming soon").
-const AVAILABLE_GAME_MODES = ["rapid", "mastermind"];
+const AVAILABLE_GAME_MODES = ["rapid", "mastermind", "shadow"];
 const ICON_BOLT = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>';
 const ICON_MIND = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5.6 1.2.6 2.2h6c0-1 0-1.7.6-2.2A6 6 0 0 0 12 3z"/></svg>';
 const ICON_EYE = '<svg class="btnIco" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
@@ -827,12 +827,17 @@ const GAME_MODE_INFO = {
     ]
   },
   shadow: {
-    name: "Shadow War", icon: ICON_EYE, desc: "40s rounds, hidden troop counts, 3 spies",
+    name: "Shadow War", icon: ICON_EYE, desc: "40s rounds, fog of war, 3 spies, secret capital",
     rules: [
-      "Rounds last 40 seconds; you get up to 3 orders per round. Orders resolve simultaneously and deterministically.",
-      "Troop counts are visible only on your own states (and your team's) and their neighbours.",
-      "You have 3 one-round spy uses to reveal hidden information. Capitals are hidden.",
-      "Losing your capital eliminates you and frees your land. No trades. The last side standing wins."
+      "Each round lasts 40 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in. No trading.",
+      "You start with 2 connected home states. During round 1, secretly choose one of them as your capital (👑) — only you and your team see it. If you do not choose, your safest state is picked for you when round 1 resolves. Your capital can never move.",
+      "Fog of war: troop counts are shown only on your states, your team's states and every state next to them. Everything else shows only who owns it and “?” for troops — counts are revealed when you capture a state.",
+      "Spies: you have 3 spy uses for the whole match (free actions — they do not use an order). Press 🕵️ Spy, then tap any state to learn its exact troop count for that round. Your whole team sees the result; the spied player is not told. Spying the same state twice in one round is wasted, so it is refused.",
+      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can only move between your own or your team's states connected through friendly land.",
+      "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
+      "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
+      "Losing your capital eliminates you at the end of the round — every state you still own becomes neutral and keeps the troops standing on it. Your orders for that round still resolve. If your team still has players alive, they fight on.",
+      "Every owned state gains +2 troops at the end of each round, up to 30. The last side standing wins. After round 25: most states wins, then most troops — otherwise it is a draw."
     ]
   },
   diplomacy: {
@@ -847,6 +852,16 @@ const GAME_MODE_INFO = {
 };
 function modeIsAvailable(m) { return AVAILABLE_GAME_MODES.includes(m); }
 function modeName(m) { return (GAME_MODE_INFO[m] && GAME_MODE_INFO[m].name) || "Rapid"; }
+// Shadow War has no trading: hide the HUD Trade button and close any open trade panel.
+function syncShadowChrome(st) {
+  const sh = !!(st && st.planned && st.planned.shadow);
+  const bt = document.getElementById("barTrade");
+  if (bt) bt.style.display = sh ? "none" : "";
+  if (sh) {
+    const tp = document.getElementById("tradePanel");
+    if (tp && tp.style.display === "block") { tp.style.display = "none"; tp.innerHTML = ""; }
+  }
+}
 function difficultyName(d) { return d ? d.charAt(0).toUpperCase() + d.slice(1) : "Normal"; }
 
 // Valid total player counts for a given mode/team size:
@@ -1789,7 +1804,9 @@ function syncStateInfo(force) {
   const bb = document.getElementById("bottomBar").getBoundingClientRect();
   el.style.bottom = Math.max(66, Math.round(window.innerHeight - bb.top + 8)) + "px";
   const id = infoId, ownerId = state.owners[id], owner = ownerId ? state.players[ownerId] : null;
-  const sig = [id, state.countries[id].name, ownerId || "-", owner ? owner.name : "", owner ? owner.color : "", state.troops[id] || 0].join("|");
+  const hiddenTr = state.troops[id] === null || state.troops[id] === undefined;
+  // does my team already know this state's count (Shadow War fog)?
+  const sig = [id, state.countries[id].name, ownerId || "-", owner ? owner.name : "", owner ? owner.color : "", hiddenTr ? "?" : (state.troops[id] || 0)].join("|");
   if (!force && sig === infoSig) return;
   infoSig = sig;
   el.innerHTML = "";
@@ -1798,7 +1815,7 @@ function syncStateInfo(force) {
   const dot = document.createElement("i"); dot.className = "si-dot"; dot.style.background = owner ? owner.color : "#8792a6";
   const who = document.createElement("span");
   who.textContent = owner ? (owner.name || "Player") + (ownerId === myId ? " (you)" : "") : "Neutral";
-  const tr = document.createElement("span"); tr.textContent = " · " + (state.troops[id] || 0) + " troops";
+  const tr = document.createElement("span"); tr.textContent = hiddenTr ? " · 🕵️ troops hidden" : " · " + (state.troops[id] || 0) + " troops";
   meta.append(dot, who, tr);
   el.append(nm, meta);
   el.style.display = "flex";
@@ -1928,6 +1945,7 @@ socket.on("matchFound", (data) => {
   roomId = data.roomId;
   myId = data.playerId;
   state = data.state;
+  syncShadowChrome(state);
   myLobbyCode = null;
   currentLobbyData = null;
   menu.style.display = "none";
@@ -1976,6 +1994,7 @@ if (socket) {
 socket.on("gameState", (newState) => {
   const prev = state;
   state = newState;
+  syncShadowChrome(state);
   if (surrendered && spectating) releaseMyStates(state);   // your states stay free after surrendering
   if (window.TradeSync) TradeSync.apply(state);   // overlay accepted trades on server ownership
   trackHistory(prev, state);
@@ -2022,6 +2041,10 @@ socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
     bannerText.textContent = didWin
       ? (teamMode ? "🏆 Your team wins the round-25 tiebreak!" : "🏆 You win the round-25 tiebreak!")
       : (teamMode ? `Team ${winnerNames} won the round-25 tiebreak.` : `${winnerNames} won the round-25 tiebreak.`);
+  } else if (state && state.planned && state.planned.shadow) {
+    bannerText.textContent = didWin
+      ? (teamMode ? "🏆 Your team is the last side standing — Shadow War victory!" : "🏆 You are the last side standing — Shadow War victory!")
+      : (teamMode ? `Team ${winnerNames} won the Shadow War.` : `${winnerNames} won the Shadow War.`);
   } else {
     bannerText.textContent = didWin
       ? (teamMode ? "🏆 Your team conquered the map!" : "🏆 You conquered the map!")
@@ -2493,6 +2516,8 @@ function territoryPos(id) {
 // Marker radius scales gently with troop count so bigger armies stand out.
 function territoryRadius(id) {
   const base = Math.max(13, Math.min(canvas.width, canvas.height) * 0.026);
+  // Shadow War fog: hidden counts are null - never let marker size hint at them
+  if (state && state.planned && state.planned.shadow) return base;
   const troops = state.troops[id] || 0;
   return Math.max(base, Math.min(base * 2.4, base + troops * 0.35));
 }
@@ -3049,10 +3074,13 @@ function drawLabels(cells, total, lite) {
     const ownerId = state.owners[id];
     const owner = ownerId ? state.players[ownerId] : null;
     const isMine = ownerId === myId;
-    const ring = owner ? (playerBorder(ownerId) || shade(owner.color, (lite ? 0.62 : 0.5)))
-                       : (lite ? "rgba(178,192,214,0.8)" : "rgba(180,195,220,0.6)");
+    // Shadow War fog: masked troop counts arrive as null -> show "?" (ownership stays visible)
+    const hid = state.troops[id] === null;
+    const ring = hid ? (lite ? "rgba(150,166,192,0.75)" : "rgba(150,166,192,0.55)")
+                     : (owner ? (playerBorder(ownerId) || shade(owner.color, (lite ? 0.62 : 0.5)))
+                              : (lite ? "rgba(178,192,214,0.8)" : "rgba(180,195,220,0.6)"));
     const nn = drawFrame.nn[id];
-    const txt = String(state.troops[id]);
+    const txt = hid ? "?" : String(state.troops[id]);
     let b, fsPx, hh, w, py, starR = 0, starW = 0, pad;
     if (lite) {
       // phones: larger numbers, scaled by how much room each state has on screen
@@ -3075,23 +3103,25 @@ function drawLabels(cells, total, lite) {
     }
     if (!lite) {
       ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.55)"; ctx.shadowBlur = 5; ctx.shadowOffsetY = 1.5;
-      pill(x, py, w, hh); ctx.fillStyle = "rgba(7,12,22,0.82)"; ctx.fill();
+      ctx.shadowColor = hid ? "rgba(0,0,0,0)" : "rgba(0,0,0,0.55)"; ctx.shadowBlur = hid ? 0 : 5; ctx.shadowOffsetY = hid ? 0 : 1.5;
+      pill(x, py, w, hh); ctx.fillStyle = hid ? "rgba(9,13,22,0.62)" : "rgba(7,12,22,0.82)"; ctx.fill();
       ctx.restore();
     } else {
-      pill(x, py, w, hh); ctx.fillStyle = "rgba(6,10,18,0.88)"; ctx.fill();
+      pill(x, py, w, hh); ctx.fillStyle = hid ? "rgba(8,12,20,0.72)" : "rgba(6,10,18,0.88)"; ctx.fill();
     }
     pill(x, py, w, hh);
     ctx.lineWidth = (lite ? 1.6 : 1.5 * b) * u;
     ctx.strokeStyle = ring;
+    if (hid) { ctx.setLineDash([4 * u, 3 * u]); }
     ctx.stroke();
+    if (hid) { ctx.setLineDash([]); }
     ctx.font = `800 ${(lite ? 17 * b : 13.5 * b) * u}px Inter, Arial, sans-serif`;
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = hid ? "#aab6cc" : "#fff";
     if (isMine && lite) {
       drawStarShape(ctx, x - w / 2 + pad + starR, py + 0.6 * u, starR, "#ffd76a");
       ctx.fillText(txt, x + starW / 2, py + 0.6 * u);
     } else {
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = hid ? "#aab6cc" : "#fff";
       ctx.fillText(txt, x, py + 0.5 * b * u);
     }
     const bx = x - w / 2, by = py - hh / 2;
@@ -3424,9 +3454,9 @@ function drawFrame() {
       ctx.textBaseline = "middle";
       if (id === selected || V.k >= (isLiteMode() ? 1.7 : 1.35)) ctx.fillText(state.countries[id].name, x, y - r - 7);
 
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = state.troops[id] === null ? "#aab6cc" : "#fff";
       ctx.font = "bold 13px Arial";
-      ctx.fillText(state.troops[id], x, y);
+      ctx.fillText(state.troops[id] === null ? "?" : state.troops[id], x, y);
     }
   }
 
@@ -4193,6 +4223,7 @@ function releaseMyStates(st) {
   function openPanel() {
     if (!state || !state.players) return;
     if (panel.style.display === "block") { closePanel(); return; }
+    if (state.planned && state.planned.shadow) { note("Trading is not allowed in Shadow War.", "info"); return; }
     if (outgoing) { note("You already have an offer waiting for a reply.", "info"); return; }
     if (!canTrade()) { note("Trading needs the online database connection.", "no"); return; }
     const others = partners();
@@ -4400,7 +4431,9 @@ function releaseMyStates(st) {
   let pCollapsed = false;
   let pFlash = null;         // { until, title, lines: [[kind, text]] }
   let pLastState = null;
-  let pInfo = { round: 1, maxRounds: 25, maxOrders: 3, endsAt: 0, skew: 0, keyCities: [], capitals: {}, keyHold: {}, protectionRounds: 3 };
+  let pSpyMode = false;      // Shadow War: next tap on a state uses a spy
+  let pInfo = { round: 1, maxRounds: 25, maxOrders: 3, endsAt: 0, skew: 0, keyCities: [], capitals: {}, keyHold: {}, protectionRounds: 3,
+    shadow: false, spiesLeft: 0, spiesPerPlayer: 0, spied: {}, visible: null, myCapital: null, myCapitalChosen: false };
 
   // ---------- styles ----------
   const st = document.createElement("style");
@@ -4440,6 +4473,18 @@ function releaseMyStates(st) {
   #opClear { background:linear-gradient(180deg,#3a4256,#252b3a); border:1px solid rgba(255,255,255,.25); }
   #opLock { flex:1.5 1 0 !important; background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; border:1px solid rgba(255,255,255,.5); font-weight:800; }
   #ordersPanel .opActions button:disabled { opacity:.42; filter:none; }
+  #ordersPanel .opCap { display:none; flex-direction:column; gap:4px; }
+  #ordersPanel .opCapLbl { font-size:10.5px; line-height:1.35; color:var(--gold-bright); }
+  #ordersPanel .opCapBtns { display:flex; flex-wrap:wrap; gap:4px; }
+  #ordersPanel .opCapBtn { flex:1 1 0; min-width:0; min-height:32px; padding:4px 6px; margin:0; font-size:11px; letter-spacing:0; border-radius:8px;
+    background:rgba(255,255,255,.06); border:1px solid rgba(212,169,74,.4); color:var(--parchment); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #ordersPanel .opCapBtn.on { background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; font-weight:800; border-color:rgba(255,255,255,.55); }
+  #ordersPanel .opCapBtn:disabled { opacity:.45; }
+  #ordersPanel .opSpy { display:none; }
+  #opSpyBtn { width:100%; min-height:34px; padding:6px 8px; margin:0; font-size:11.5px; letter-spacing:0; border-radius:9px; font-weight:700;
+    background:rgba(140,120,255,.16); border:1px solid rgba(160,145,255,.55); color:#e4dcff; }
+  #opSpyBtn.on { background:linear-gradient(180deg,#a99bff,#7d6cf0); color:#141225; border-color:rgba(255,255,255,.6); }
+  #opSpyBtn:disabled { opacity:.42; filter:none; }
   #roundFlash { position:fixed; z-index:60; left:50%; top:98px; transform:translateX(-50%) translateY(-8px); width:min(92vw, 430px); display:none; pointer-events:none;
     padding:10px 12px 11px; border-radius:12px; text-align:left; font-family:'Inter',sans-serif;
     background:linear-gradient(180deg, rgba(24,30,44,.97), rgba(13,17,26,.97)); border:1px solid rgba(242,201,107,.5); box-shadow:0 14px 40px rgba(0,0,0,.6); }
@@ -4447,10 +4492,13 @@ function releaseMyStates(st) {
   #roundFlash h4 { font-family:'Cinzel',serif; font-size:12px; letter-spacing:.8px; color:var(--gold-bright); margin-bottom:4px; text-transform:uppercase; text-align:center; }
   #roundFlash ul { margin:0; padding-left:17px; display:flex; flex-direction:column; gap:2px; font-size:11.5px; line-height:1.42; color:var(--parchment); }
   #roundFlash li.good::marker { color:#7fe0a0; } #roundFlash li.bad::marker { color:#ff8d7a; } #roundFlash li.info::marker { color:var(--gold); }
+  /* planned modes: keep the map zoom/fit/My land buttons clear of the expanded Orders panel */
+  body.planned-mode #zoomBox { right:256px !important; }
   @media (max-width:700px) {
     #ordersPanel { left:6px; right:6px; top:auto; bottom:calc(58px + env(safe-area-inset-bottom)); width:auto; }
     #ordersPanel .opList { max-height:96px; }
     body.planned-mode #stateInfo { bottom:calc(132px + env(safe-area-inset-bottom)); }
+    body.planned-mode #zoomBox { right:6px !important; top:74px !important; transform:none !important; gap:5px; }
     #roundFlash { top:88px; }
   }`;
   document.head.appendChild(st);
@@ -4465,8 +4513,10 @@ function releaseMyStates(st) {
     </div>
     <div class="opBody">
       <div class="opHold" id="opHold"></div>
+      <div class="opCap" id="opCapBox"></div>
       <div class="opList" id="opList"></div>
       <div class="opStatus" id="opStatus"></div>
+      <div class="opSpy" id="opSpyRow"><button id="opSpyBtn" type="button">🕵️ Spy</button></div>
       <div class="opActions">
         <button id="opClear" type="button">Clear</button>
         <button id="opLock" type="button">🔒 Lock In</button>
@@ -4612,6 +4662,25 @@ function releaseMyStates(st) {
       }
       ctx.restore();
     }
+    // Shadow War: states revealed by a spy this round get a cyan eye marker
+    if (pInfo.shadow) {
+      Object.keys(pInfo.spied || {}).forEach((k) => {
+        const id = Number(k);
+        if (!state.countries[id]) return;
+        const { x, y } = territoryPos(id);
+        const cy = y + 2 * u - (lite ? 22 : 17) * u;
+        const cx = capOwner[id] !== undefined ? x + 13 * u : x - 13 * u;
+        ctx.save();
+        ctx.beginPath(); ctx.arc(cx, cy, 8.4 * u, 0, 6.283);
+        ctx.fillStyle = "rgba(8,12,20,.94)"; ctx.fill();
+        ctx.lineWidth = 2 * u; ctx.strokeStyle = "#8fdcff"; ctx.stroke();
+        ctx.font = `${10.5 * u}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillStyle = "#dff4ff";
+        ctx.fillText("👁", cx, cy + 0.4 * u);
+        ctx.restore();
+      });
+    }
   };
 
   // ---------- panel rendering ----------
@@ -4636,22 +4705,55 @@ function releaseMyStates(st) {
     const active = playing && !!p.roundEndsAt && !pLocked;
     $("opRound").textContent = p.round;
     $("opMax").textContent = "/" + p.maxRounds;
-    // key cities + streak
-    const keySet = new Set(pInfo.keyCities || []);
-    const mine = Object.keys(state.owners).filter((c) => state.owners[c] === myId);
-    const myKeys = mine.filter((c) => keySet.has(Number(c))).length;
-    const mySide = sideKeyOf(myId);
-    const kh = p.keyHold || {};
-    const streak = (kh[mySide] && kh[mySide].streak) || 0;
-    let hold = `🏛️ Key cities <b>${myKeys}/5</b> · streak <b>${streak}/3</b>`;
-    if (myKeys >= 3 && p.round <= p.maxRounds) hold += ` — hold ${Math.max(1, 3 - streak)} more round${3 - streak === 1 ? "" : "s"} to win!`;
-    else hold += " — 3 of 5 wins after 3 rounds";
-    // warn about a rival's streak
-    Object.keys(kh).forEach((side) => {
-      if (side === mySide || !kh[side] || kh[side].streak < 1) return;
-      if (kh[side].streak >= 2) hold += `<br><span class="warn">⚠️ ${escHtml(sideNames(side, (p.lastResult && p.lastResult.scores && p.lastResult.scores[side] && p.lastResult.scores[side].players) || []))} has a ${kh[side].streak}-round streak (${kh[side].keyCities} key cities)!</span>`;
-    });
+    const sh = !!p.shadow;
+    const eliminatedMe = !!(state.players[myId] && state.players[myId].alive === false);
+    let hold;
+    if (sh) {
+      // Shadow War: capital, spies, expansion phase
+      const capTxt = (pInfo.myCapital !== null && pInfo.myCapital !== undefined && state.countries[pInfo.myCapital])
+        ? escHtml(cname(pInfo.myCapital)) : (p.round === 1 ? "not chosen yet" : "—");
+      const spiedCount = Object.keys(pInfo.spied || {}).length;
+      hold = `👑 Capital <b>${capTxt}</b> · 🕵️ Spies <b>${pInfo.spiesLeft}/${pInfo.spiesPerPlayer || 3}</b>${spiedCount ? ` · 👁️ ${spiedCount} revealed this round` : ""}`;
+      if (p.round <= (pInfo.protectionRounds || 3)) hold += `<br>🛡️ Expansion rounds — no attacks on other players in rounds 1–${pInfo.protectionRounds || 3}`;
+      else hold += `<br>⚔️ Attacks on other players are open · every owned state gains +2 each round (max 30)`;
+      if (p.round === 1 && !pInfo.myCapitalChosen && !pLocked) hold += `<br><span class="warn">Choose your secret capital below — if you don't, your safest state is picked automatically when round 1 resolves.</span>`;
+      if (eliminatedMe) hold += `<br><span class="warn">☠️ Your capital fell — you are eliminated and watching the war.</span>`;
+    } else {
+      // key cities + streak (Mastermind)
+      const keySet = new Set(pInfo.keyCities || []);
+      const mine = Object.keys(state.owners).filter((c) => state.owners[c] === myId);
+      const myKeys = mine.filter((c) => keySet.has(Number(c))).length;
+      const mySide = sideKeyOf(myId);
+      const kh = p.keyHold || {};
+      const streak = (kh[mySide] && kh[mySide].streak) || 0;
+      hold = `🏛️ Key cities <b>${myKeys}/5</b> · streak <b>${streak}/3</b>`;
+      if (myKeys >= 3 && p.round <= p.maxRounds) hold += ` — hold ${Math.max(1, 3 - streak)} more round${3 - streak === 1 ? "" : "s"} to win!`;
+      else hold += " — 3 of 5 wins after 3 rounds";
+      // warn about a rival's streak
+      Object.keys(kh).forEach((side) => {
+        if (side === mySide || !kh[side] || kh[side].streak < 1) return;
+        if (kh[side].streak >= 2) hold += `<br><span class="warn">⚠️ ${escHtml(sideNames(side, (p.lastResult && p.lastResult.scores && p.lastResult.scores[side] && p.lastResult.scores[side].players) || []))} has a ${kh[side].streak}-round streak (${kh[side].keyCities} key cities)!</span>`;
+      });
+    }
     $("opHold").innerHTML = hold;
+    // Shadow War capital picker (round 1, before locking in)
+    const capBox = $("opCapBox");
+    if (sh && p.round === 1 && playing && !pLocked) {
+      const ownIds = Object.keys(state.owners).map(Number).filter((c) => state.owners[c] === myId);
+      capBox.style.display = "flex";
+      capBox.innerHTML = `<div class="opCapLbl">👑 Pick your secret capital — only you and your team see it</div><div class="opCapBtns">` +
+        ownIds.map((c) => `<button type="button" class="opCapBtn${pInfo.myCapital === c ? " on" : ""}" data-cap="${c}">${pInfo.myCapital === c ? "★ " : ""}${escHtml(cname(c))}</button>`).join("") + `</div>`;
+    } else if (capBox.style.display !== "none" || capBox.innerHTML) { capBox.style.display = "none"; capBox.innerHTML = ""; }
+    // Shadow War spy button
+    const spyRow = $("opSpyRow"), spyBtn = $("opSpyBtn");
+    if (sh && playing) {
+      spyRow.style.display = "block";
+      const left = pInfo.spiesLeft || 0;
+      spyBtn.disabled = left <= 0 || !p.roundEndsAt || pLockedTry;
+      if (left <= 0) pSpyMode = false;
+      spyBtn.classList.toggle("on", pSpyMode);
+      spyBtn.textContent = pSpyMode ? "🕵️ Tap a state to spy on it (tap again to cancel)" : `🕵️ Spy — reveal a state's troops (${left} left this match)`;
+    } else { spyRow.style.display = "none"; if (!sh) pSpyMode = false; }
     // orders list
     const list = $("opList");
     if (!pOrders.length) {
@@ -4668,7 +4770,10 @@ function releaseMyStates(st) {
     const humans = Object.values(state.players || {}).filter((pl) => !pl.isBot && pl.alive !== false);
     if (!playing) {
       stEl.className = "opStatus";
-      stEl.textContent = surrendered ? "You surrendered — spectating." : (gamePhase === "rules" ? "Read the rules, then press Let's Play." : (gamePhase === "over" ? "Match finished." : "Waiting…"));
+      stEl.textContent = surrendered ? "You surrendered — spectating."
+        : (gamePhase === "rules" ? "Read the rules, then press Let's Play."
+          : (gamePhase === "over" ? "Match finished."
+            : (eliminatedMe ? (sh ? "☠️ Your capital fell — you are eliminated. Watching the war." : "☠️ You were eliminated. Watching the war.") : "Waiting…")));
     } else if (pLocked) {
       stEl.className = "opStatus locked";
       stEl.textContent = `🔒 Orders locked in — resolving…`;
@@ -4742,8 +4847,20 @@ function releaseMyStates(st) {
     if (!isPlanned()) return false;
     if (gamePhase !== "play") { if (gamePhase === "rules") flashNote("Read the rules, then press Let's Play."); return true; }
     if (surrendered) return true;
-    if (pLocked) { SFX.denied(); flashNote("🔒 Orders are locked in — waiting for the round to resolve."); return true; }
     if (state.players[myId] && state.players[myId].alive === false) return true;
+    // Shadow War spy mode: this tap picks the state to spy on (works even after locking orders)
+    if (pSpyMode && state.planned && state.planned.shadow) {
+      const spiedNow = state.planned.spied || {};
+      if (Object.prototype.hasOwnProperty.call(spiedNow, id)) { SFX.denied(); flashNote(`👁️ Your side already knows ${cname(id)}'s troops this round.`); return true; }
+      if ((state.planned.mySpiesLeft || 0) <= 0) { pSpyMode = false; SFX.denied(); flashNote("🕵️ You have no spy uses left this match."); renderPanel(); return true; }
+      pSpyMode = false;
+      SFX.select();
+      flashNote(`🕵️ Spying on ${cname(id)}…`);
+      if (socket && roomId) socket.emit("spyState", { roomId, state: id });
+      renderPanel();
+      return true;
+    }
+    if (pLocked) { SFX.denied(); flashNote("🔒 Orders are locked in — waiting for the round to resolve."); return true; }
     if (selected === null) {
       if (state.owners[id] !== myId) { SFX.denied(); flashNote("Tap one of your own states first to give it an order."); return true; }
       if (pOrders.some((o) => o.from === id)) { SFX.denied(); flashNote(`⚠️ ${cname(id)} already has an order this round — remove it in the Orders panel to change it.`); return true; }
@@ -4782,6 +4899,26 @@ function releaseMyStates(st) {
     if (!b) return;
     removeOrder(Number(b.dataset.i));
   });
+  // Shadow War: capital picker buttons
+  $("opCapBox").addEventListener("click", (e) => {
+    const b = e.target.closest ? e.target.closest(".opCapBtn") : null;
+    if (!b) return;
+    const id = Number(b.dataset.cap);
+    if (!Number.isInteger(id) || !socket || !roomId || !state.planned || !state.planned.roundEndsAt) return;
+    SFX.select();
+    socket.emit("chooseCapital", { roomId, state: id });
+    flashNote(`👑 Choosing ${cname(id)} as your secret capital…`);
+  });
+  // Shadow War: toggle spy targeting mode
+  $("opSpyBtn").onclick = () => {
+    if (!isPlanned() || !state.planned || !state.planned.shadow) return;
+    if (!state.planned.roundEndsAt || (state.planned.mySpiesLeft || 0) <= 0) { SFX.denied(); flashNote("🕵️ No spy uses left this round."); return; }
+    pSpyMode = !pSpyMode;
+    selected = null;
+    SFX.click();
+    flashNote(pSpyMode ? "🕵️ Spy mode — tap any state to reveal its exact troop count for this round." : "Spy mode cancelled.");
+    renderPanel(); draw();
+  };
   $("opToggle").onclick = () => { pCollapsed = !pCollapsed; SFX.click(); applyCollapsed(); };
 
   // ---------- round result summary ----------
@@ -4807,9 +4944,16 @@ function releaseMyStates(st) {
       } else if (e.t === "clash" && (e.owners || []).includes(myId)) {
         const i = e.owners.indexOf(myId), j = 1 - i;
         mineClash.push(`vs ${pnameOf(e.owners[j])} at ${cname(e.from[i])} ⇄ ${cname(e.to[i])}: ${e.committed[i]} vs ${e.committed[j]} → ${e.survivors[i]} left`);
+      } else if (e.t === "capitalLost") {
+        if (e.player === myId) lines.push(["bad", "👑 Your capital was captured — you are eliminated."]);
+        else if (e.capital !== undefined) lines.push(["info", `👑 ${pnameOf(e.player)}'s capital fell${e.by ? " to " + pnameOf(e.by) : ""}.`]);
+        else lines.push(["info", `👑 ${pnameOf(e.player)}'s capital fell.`]);
       } else if (e.t === "eliminated") {
-        if (e.player === myId) lines.push(["bad", "☠️ You were eliminated."]);
-        else lines.push(["info", `${pnameOf(e.player)} was eliminated.`]);
+        if (e.player === myId) lines.push(["bad", e.cause === "capital" ? "☠️ Your capital fell — you are eliminated." : "☠️ You were eliminated."]);
+        else lines.push(["info", e.cause === "capital" ? `☠️ ${pnameOf(e.player)} was eliminated — capital captured.` : `☠️ ${pnameOf(e.player)} was eliminated.`]);
+      } else if (e.t === "capitalChosen") {
+        if (e.player === myId) lines.push(["info", `👑 Your secret capital: ${cname(e.state)}.`]);
+        else lines.push(["info", `👑 ${pnameOf(e.player)}'s capital (your side only): ${cname(e.state)}.`]);
       } else if (e.t === "capital") {
         if (e.player === myId) lines.push(["bad", `👑 Your capital fell — moved to ${cname(e.to)}.`]);
         else lines.push(["info", `${pnameOf(e.player)}'s capital moved to ${cname(e.to)}.`]);
@@ -4821,18 +4965,23 @@ function releaseMyStates(st) {
     if (mineHeld.length) lines.push(["good", `🛡️ Held: ${mineHeld.join(", ")}`]);
     if (mineRepel.length) lines.push(["bad", `↩️ Attack repelled at ${mineRepel.join(", ")}`]);
     if (mineLost.length) lines.push(["bad", `💥 Lost: ${mineLost.join(", ")}`]);
-    // key-city standings
+    // key-city standings (Mastermind) / own side summary (Shadow War)
     const kh = (result && result.keyHold) || {};
     const mySide = sideKeyOf(myId);
-    if (kh[mySide]) {
-      const k = kh[mySide];
-      lines.push([k.streak >= 3 ? "good" : "info", `🏛️ Key cities: ${k.keyCities}/5 · streak ${k.streak}/3 · ${k.states} states · ${k.troops} troops`]);
+    if (pInfo.shadow) {
+      const ms = result && result.scores && result.scores[mySide];
+      if (ms) lines.push(["info", `🗺️ Your side: ${ms.states} state${ms.states === 1 ? "" : "s"}${typeof ms.troops === "number" ? ` · ${ms.troops} troops` : ""}`]);
+    } else {
+      if (kh[mySide]) {
+        const k = kh[mySide];
+        lines.push([k.streak >= 3 ? "good" : "info", `🏛️ Key cities: ${k.keyCities}/5 · streak ${k.streak}/3 · ${k.states} states · ${k.troops} troops`]);
+      }
+      Object.keys(kh).forEach((side) => {
+        if (side === mySide || !kh[side] || kh[side].streak < 1) return;
+        const ids = (result.scores && result.scores[side] && result.scores[side].players) || [];
+        lines.push([kh[side].streak >= 2 ? "bad" : "info", `⚠️ ${sideNames(side, ids)} holds ${kh[side].keyCities} key cities (streak ${kh[side].streak}/3)`]);
+      });
     }
-    Object.keys(kh).forEach((side) => {
-      if (side === mySide || !kh[side] || kh[side].streak < 1) return;
-      const ids = (result.scores && result.scores[side] && result.scores[side].players) || [];
-      lines.push([kh[side].streak >= 2 ? "bad" : "info", `⚠️ ${sideNames(side, ids)} holds ${kh[side].keyCities} key cities (streak ${kh[side].streak}/3)`]);
-    });
     let title = `Round ${round} resolved`;
     const w = result && result.winner;
     if (w && w.reason === "draw") { lines.push(["info", "🤝 Round 25 ended level — the match is a draw."]); title = `Round ${round} — draw`; }
@@ -4882,14 +5031,48 @@ function releaseMyStates(st) {
     });
     socket.on("roundResolved", (d) => {
       if (!isPlanned() || !d || !d.result) return;
+      pSpyMode = false;
       showFlash(d.round, d.result);
       renderPanel();
+    });
+    // Shadow War: spy result (only sent to the player who used the spy)
+    socket.on("spyResult", (d) => {
+      if (!isPlanned()) return;
+      if (d && d.ok) {
+        SFX.select();
+        flashNote(`👁️ ${cname(d.state)} has ${d.count} troops — revealed to your side for this round (${d.spiesLeft} spies left).`);
+      } else {
+        SFX.denied();
+        flashNote("⚠️ " + ((d && d.message) || "Spy failed."));
+      }
+      renderPanel(); draw();
+    });
+    // Shadow War: secret capital pick acknowledgement
+    socket.on("capitalResult", (d) => {
+      if (!isPlanned()) return;
+      if (d && d.ok) {
+        SFX.select();
+        flashNote(`👑 Secret capital set: ${cname(d.state)} — only you and your team can see it.`);
+      } else {
+        SFX.denied();
+        flashNote("⚠️ " + ((d && d.message) || "Capital not set."));
+      }
+      renderPanel(); draw();
     });
   }
 
   // ---------- hooks called from the main game script ----------
+  function syncShadowInfo(p) {
+    pInfo.shadow = !!(p && p.shadow);
+    pInfo.spiesLeft = (p && p.mySpiesLeft) || 0;
+    pInfo.spiesPerPlayer = (p && p.spiesPerPlayer) || 0;
+    pInfo.spied = (p && p.spied) || {};
+    pInfo.visible = p && p.visible !== undefined ? p.visible : null;
+    pInfo.myCapital = p && p.myCapital !== undefined ? p.myCapital : null;
+    pInfo.myCapitalChosen = !!(p && p.myCapitalChosen);
+  }
   window.__plannedOnMatch = function (data) {
-    pOrders = []; pLocked = false; pLockedTry = false; pLockedBy = []; pRound = 0; pFlash = null; pLastState = null;
+    pOrders = []; pLocked = false; pLockedTry = false; pLockedBy = []; pRound = 0; pFlash = null; pLastState = null; pSpyMode = false;
     selected = null;
     const ps = data && data.state && plannedOf(data.state);
     pCollapsed = window.innerWidth < 700;
@@ -4898,11 +5081,13 @@ function releaseMyStates(st) {
         round: ps.round, maxRounds: ps.maxRounds, maxOrders: ps.maxOrders, endsAt: ps.roundEndsAt || 0, skew: 0,
         keyCities: ps.keyCities || [], capitals: ps.capitals || {}, keyHold: ps.keyHold || {}, protectionRounds: ps.protectionRounds || 3
       });
+      syncShadowInfo(ps);
       pRound = ps.round || 1; pLockedBy = ps.locked || [];
       setPanelVisible(true);
       renderPanel();
-      if (typeof turnInfo !== "undefined") turnInfo.textContent = "Mastermind · read the rules, then press Let's Play";
+      if (typeof turnInfo !== "undefined") turnInfo.textContent = (ps.shadow ? "Shadow War" : "Mastermind") + " · read the rules, then press Let's Play";
     } else {
+      syncShadowInfo(null);
       setPanelVisible(false);
     }
   };
@@ -4923,9 +5108,11 @@ function releaseMyStates(st) {
     pInfo.skew = (p.serverNow || Date.now()) - Date.now();
     pInfo.keyCities = p.keyCities || []; pInfo.capitals = p.capitals || {}; pInfo.keyHold = p.keyHold || {};
     pInfo.protectionRounds = p.protectionRounds || 3;
+    syncShadowInfo(p);
     pLockedBy = Array.isArray(p.locked) ? p.locked : [];
-    if (roundChanged) { pOrders = []; pLocked = false; pLockedTry = false; selected = null; }
+    if (roundChanged) { pOrders = []; pLocked = false; pLockedTry = false; selected = null; pSpyMode = false; }
     if (gamePhase === "play" && p.roundEndsAt && pLockedBy.includes(myId)) pLocked = true;
+    if (p.shadow && (pInfo.spiesLeft <= 0 || !state.players[myId] || state.players[myId].alive === false)) pSpyMode = false;
     if (p.roundEndsAt && !roundChanged && !pLocked && pOrders.length) {
       // board may have changed (e.g. an accepted trade): drop orders that are no longer legal
       const before = pOrders.length;

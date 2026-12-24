@@ -17,6 +17,7 @@ const MAX_PLAYERS = 6;          // room capacity
 const QUICK_MATCH_WAIT_MS = Number(process.env.QUICK_MATCH_WAIT_MS) > 0 ? Number(process.env.QUICK_MATCH_WAIT_MS) : 30000;   // after this long waiting, offer "keep waiting" or "add bots" (never auto-add bots)
 const RULES_WAIT_MS = Number(process.env.RULES_WAIT_MS) > 0 ? Number(process.env.RULES_WAIT_MS) : 20000;         // max time players may read the rules screen before round 1 starts
 const MASTERMIND_ROUND_MS = Number(process.env.MASTERMIND_ROUND_MS) > 0 ? Number(process.env.MASTERMIND_ROUND_MS) : 30000;   // planned-order round length (Mastermind: 30 s)
+const SHADOW_ROUND_MS = Number(process.env.SHADOW_ROUND_MS) > 0 ? Number(process.env.SHADOW_ROUND_MS) : 40000;   // Shadow War round length (40 s)
 const TRADE_TTL_MS = 25000;
 
 // ---- Troop travel time ----
@@ -43,7 +44,7 @@ const COUNTRY_COUNTS = [18, 24, 30, 36];
 const GAME_MODES = {
   rapid:      { name: "Rapid",      available: true },
   mastermind: { name: "Mastermind", available: true },
-  shadow:     { name: "Shadow War", available: false },
+  shadow:     { name: "Shadow War", available: true },
   diplomacy:  { name: "Diplomacy",  available: false }
 };
 
@@ -297,6 +298,53 @@ function pickSpawnGroups(countries, adjacency, groups) {
   return best || groups.map((_, g) => [g % n]);
 }
 
+// Shadow War spawns: one well-separated seed per player (teammates near each
+// other, like every other mode), then one neighbouring state for each player.
+// Returns [side][player] -> [seed, neighbour].
+function pickShadowSpawns(set, sides) {
+  const adj = set.adjacency;
+  const seeds = pickSpawnGroups(set.countries, adj, sides.map((s) => s.length));
+  const used = new Set(seeds.flat());
+  const result = sides.map((side, gi) => side.map((_, mi) => [seeds[gi][mi]]));
+  const order = [];
+  sides.forEach((side, gi) => side.forEach((_, mi) => order.push({ gi, mi, seed: seeds[gi][mi] })));
+  const freeCount = (s) => (adj[s] || []).filter((c) => !used.has(c)).length;
+  order.sort((p, q) => (freeCount(p.seed) - freeCount(q.seed)) || (p.seed - q.seed));
+  const allSeeds = seeds.flat();
+  for (const pl of order) {
+    const free = (adj[pl.seed] || []).filter((c) => !used.has(c));
+    if (!free.length) continue;
+    const others = allSeeds.filter((x) => x !== pl.seed);
+    let best = free[0], bestScore = -Infinity;
+    for (const c of free) {
+      const crowd = (adj[c] || []).filter((x) => used.has(x)).length;
+      let far = 60;
+      for (const x of others) {
+        far = Math.min(far, Math.abs(set.countries[c].x - set.countries[x].x) + Math.abs(set.countries[c].y - set.countries[x].y));
+      }
+      const sc = -crowd * 10 + Math.min(far, 60) * 0.1 - c * 0.001;
+      if (sc > bestScore) { bestScore = sc; best = c; }
+    }
+    used.add(best);
+    result[pl.gi][pl.mi].push(best);
+  }
+  // Rare fallback: a seed whose neighbours were all taken by other seeds gets a
+  // fresh unused adjacent pair (only possible on very dense maps / many players).
+  order.forEach((pl) => {
+    const pair = result[pl.gi][pl.mi];
+    if (pair.length > 1) return;
+    for (let u = 0; u < set.countries.length; u++) {
+      if (used.has(u)) continue;
+      const v = (adj[u] || []).find((c) => !used.has(c) && c !== u);
+      if (v === undefined) continue;
+      used.delete(pl.seed); used.add(u); used.add(v);
+      result[pl.gi][pl.mi] = [u, v];
+      return;
+    }
+  });
+  return result;
+}
+
 function createGame(roomId, humanSockets, settings, botCount) {
   const format = settings.format, teamSize = settings.teamSize;
   const set = COUNTRY_SETS[settings.countries] || COUNTRY_SETS[24];
@@ -341,12 +389,23 @@ function createGame(roomId, humanSockets, settings, botCount) {
       players[pid].color = PLAYER_COLORS[teamIdx % PLAYER_COLORS.length];
     });
   });
-  const spawns = pickSpawnGroups(set.countries, set.adjacency, sides.map((s) => s.length));
-  sides.forEach((side, gi) => side.forEach((pid, mi) => {
-    const cid = spawns[gi][mi];
-    owners[cid] = pid;
-    troops[cid] = 10;
-  }));
+  // Shadow War: every player gets a pair of adjacent home states (one becomes
+  // their secret capital). Other modes: one state per player.
+  const perPlayer = settings.gameMode === "shadow" ? PLANNED_MODES.shadow.startingStates : 1;
+  if (perPlayer > 1) {
+    // [side][player] -> [seed, adjacent second state]
+    const pairs = pickShadowSpawns(set, sides);
+    sides.forEach((side, gi) => side.forEach((pid, mi) => {
+      pairs[gi][mi].forEach((cid) => { owners[cid] = pid; troops[cid] = 10; });
+    }));
+  } else {
+    const spawns = pickSpawnGroups(set.countries, set.adjacency, sides.map((s) => s.length));
+    sides.forEach((side, gi) => side.forEach((pid, mi) => {
+      const cid = spawns[gi][mi];
+      owners[cid] = pid;
+      troops[cid] = 10;
+    }));
+  }
 
   const game = {
     roomId,
@@ -431,6 +490,21 @@ const PLANNED_MODES = {
     keyCities: ["USA", "Brazil", "UK", "Russia", "China"],   // present in every country set
     keyCitiesToWin: 3, keyStreakToWin: 3,
     finalOrder: ["keyCities", "states", "troops"]
+  },
+  shadow: {
+    name: "Shadow War",
+    roundMs: SHADOW_ROUND_MS,
+    maxOrders: 3,
+    maxRounds: 25,
+    protectionRounds: 3,            // rounds 1-3: no attacks on other players
+    growNormal: 2, growCapital: 2, growCutOff: 2, troopCap: 30,
+    startingStates: 2,              // two adjacent home states per player; one is the secret capital
+    startingTroops: 10,
+    spiesPerPlayer: 3,              // total per player per match, free actions (not orders)
+    fog: true,                      // troop counts only on your side's states + their neighbours (+ spied states)
+    hiddenCapital: true,            // capital visible only to its owner and teammates; never relocates
+    noTrading: true,                // trades are rejected by the server
+    finalOrder: ["states", "troops"]
   }
 };
 function plannedRules(mode) { return Object.prototype.hasOwnProperty.call(PLANNED_MODES, mode) ? PLANNED_MODES[mode] : null; }
@@ -452,16 +526,20 @@ function isFriendlyOwner(game, playerId, ownerId) {
 function initPlannedGame(game) {
   const rules = plannedRules(game.gameMode);
   const keyCities = [];
-  rules.keyCities.forEach((name) => {
+  (rules.keyCities || []).forEach((name) => {
     const idx = game.countries.findIndex((c) => c.name === name);
     if (idx >= 0) keyCities.push(idx);
   });
   game.rules = rules;
-  game.capitals = {};   // playerId -> state id (each player starts with their spawn as capital)
-  for (const pid in game.players) {
-    const owned = Object.keys(game.owners).map(Number).find((c) => game.owners[c] === pid);
-    if (owned !== undefined) game.capitals[pid] = owned;
+  game.capitals = {};   // playerId -> state id. Hidden-capital modes: only set once picked (round 1)
+  if (!rules.hiddenCapital) {
+    for (const pid in game.players) {
+      const owned = Object.keys(game.owners).map(Number).find((c) => game.owners[c] === pid);
+      if (owned !== undefined) game.capitals[pid] = owned;
+    }
   }
+  const spiesLeft = {};
+  if (rules.spiesPerPlayer) for (const pid in game.players) spiesLeft[pid] = rules.spiesPerPlayer;
   game.planned = {
     round: 1,
     roundEndsAt: null,
@@ -471,14 +549,113 @@ function initPlannedGame(game) {
     keyHold: {},              // sideKey -> { keyCities, states, troops, streak }
     keyCities,
     lastResult: null,
-    resolving: false
+    resolving: false,
+    spiesLeft,                // playerId -> spy uses left this match (Shadow War)
+    spied: {},                // sideKey -> { stateId: troopCount } revealed for this round only
+    preVisBySide: {}          // sideKey -> Set(state ids) visible to that side before the last resolution
   };
 }
 
-// What every client may know about the planned round. Orders of other players
-// are never included; only who has locked in.
-function plannedPublicView(game) {
+// ---- Shadow War fog: exact troop counts are visible only on your side's
+// states, every state neighbouring one of them, and states spied this round.
+// Ownership is always public. Spectators (no states on any side) see all. ----
+function shadowSideStates(game, sideKey) {
+  const out = [];
+  for (const idStr of Object.keys(game.owners)) {
+    const o = game.owners[idStr];
+    if (!o || !game.players[o]) continue;
+    if (sideKeyOf(game, o) === sideKey) out.push(Number(idStr));
+  }
+  return out;
+}
+function shadowVisibleForSide(game, sideKey, spied) {
+  const vis = new Set();
+  for (const id of shadowSideStates(game, sideKey)) {
+    vis.add(id);
+    for (const nb of game.adjacency[id] || []) vis.add(nb);
+  }
+  const sp = spied || (game.planned && game.planned.spied && game.planned.spied[sideKey]) || {};
+  for (const k of Object.keys(sp)) vis.add(Number(k));
+  return vis;
+}
+// Returns a Set of visible state ids, or null when the viewer sees the whole map.
+function shadowVisibleFor(game, viewerId) {
+  const me = viewerId ? game.players[viewerId] : null;
+  if (!me) return null;
+  const sideKey = sideKeyOf(game, viewerId);
+  if (!shadowSideStates(game, sideKey).length) return null;   // eliminated side / spectator: full map
+  const vis = shadowVisibleForSide(game, sideKey);
+  return vis.size ? vis : null;
+}
+function shadowResultFor(game, result, viewerId) {
+  if (!result) return result;
+  const vis = shadowVisibleFor(game, viewerId);
+  if (vis === null) return result;
+  const p = game.planned, sideKey = sideKeyOf(game, viewerId);
+  const preVis = (p.preVisBySide && p.preVisBySide[sideKey]) || vis;
+  const seen = (id) => id === null || id === undefined || preVis.has(Number(id));
+  const events = [];
+  for (const e of result.events || []) {
+    if (e.t === "capitalLost") {
+      if (seen(e.capital)) events.push(e);
+      else events.push({ t: "capitalLost", player: e.player, by: e.by === undefined ? null : e.by });
+    } else if (e.t === "eliminated") {
+      events.push(e);
+    } else if (e.t === "capitalChosen") {
+      if (game.players[e.player] && sideKeyOf(game, e.player) === sideKey) events.push(e);
+    } else if (e.t === "clash") {
+      const ids = [].concat(e.from || [], e.to || []);
+      if (ids.every(seen)) events.push(e);
+    } else if (e.t === "attack") {
+      if (seen(e.from) && seen(e.to)) events.push(e);
+    } else if (e.t === "reinforce") {
+      if (seen(e.from) && seen(e.to)) events.push(e);
+    } else {
+      events.push(e);
+    }
+  }
+  const capitals = {};
+  for (const pid in result.capitals || {}) {
+    if (game.players[pid] && sideKeyOf(game, pid) === sideKey) capitals[pid] = result.capitals[pid];
+  }
+  const scores = {};
+  for (const k in result.scores || {}) {
+    const s = result.scores[k];
+    scores[k] = k === sideKey ? Object.assign({}, s)
+      : { side: s.side, players: s.players, states: s.states, keyCities: s.keyCities, troops: null };
+  }
+  return Object.assign({}, result, { events, capitals, scores });
+}
+// What a client may know about the planned round. Orders of other players are
+// never included; only who has locked in.
+function plannedPublicView(game, viewerId) {
   const p = game.planned, rules = game.rules;
+  if (!rules.fog) {
+    return {
+      round: p.round,
+      maxRounds: rules.maxRounds,
+      maxOrders: rules.maxOrders,
+      roundMs: rules.roundMs,
+      roundEndsAt: p.roundEndsAt,
+      serverNow: Date.now(),
+      keyCities: p.keyCities.slice(),
+      capitals: Object.assign({}, game.capitals || {}),
+      locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
+      keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
+      protectionRounds: rules.protectionRounds,
+      troopCap: rules.troopCap,
+      lastResult: p.lastResult
+    };
+  }
+  // ---- Shadow War (fog) view, tailored to one viewer ----
+  const me = viewerId ? game.players[viewerId] : null;
+  const sideKey = me ? sideKeyOf(game, viewerId) : null;
+  const vis = shadowVisibleFor(game, viewerId);
+  const capitals = {};
+  if (sideKey) for (const pid in game.capitals || {}) {
+    if (game.players[pid] && sideKeyOf(game, pid) === sideKey) capitals[pid] = game.capitals[pid];
+  }
+  const spied = (sideKey && p.spied && p.spied[sideKey]) ? Object.assign({}, p.spied[sideKey]) : {};
   return {
     round: p.round,
     maxRounds: rules.maxRounds,
@@ -486,14 +663,63 @@ function plannedPublicView(game) {
     roundMs: rules.roundMs,
     roundEndsAt: p.roundEndsAt,
     serverNow: Date.now(),
-    keyCities: p.keyCities.slice(),
-    capitals: Object.assign({}, game.capitals || {}),
+    keyCities: [],
+    capitals,
     locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
-    keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
+    keyHold: {},
     protectionRounds: rules.protectionRounds,
     troopCap: rules.troopCap,
-    lastResult: p.lastResult
+    lastResult: shadowResultFor(game, p.lastResult, viewerId),
+    shadow: true,
+    fog: true,
+    spiesPerPlayer: rules.spiesPerPlayer || 0,
+    mySpiesLeft: me ? (p.spiesLeft[viewerId] || 0) : 0,
+    spied,                               // stateId -> count revealed to your side this round
+    visible: vis ? [...vis] : null,      // null = whole map (spectator)
+    capitalRound: 1,
+    myCapitalChosen: !!(me && game.capitals[viewerId] !== undefined),
+    myCapital: me ? (game.capitals[viewerId] === undefined ? null : game.capitals[viewerId]) : null
   };
+}
+
+// State as one particular viewer may see it. Fog modes mask troop counts the
+// viewer is not allowed to know before the payload ever leaves the server.
+function serializeStateFor(game, viewerId) {
+  const out = serializeState(game);
+  if (game.rules && game.rules.fog && game.planned) {
+    const vis = shadowVisibleFor(game, viewerId);
+    const masked = {};
+    for (const id in game.troops) masked[id] = (vis === null || vis.has(Number(id))) ? game.troops[id] : null;
+    out.troops = masked;
+    out.planned = plannedPublicView(game, viewerId);
+  }
+  return out;
+}
+
+// Emit gameState to everyone in the room, personalised per viewer in fog modes.
+function emitGameState(game) {
+  const roomId = game.roomId;
+  if (!(game.rules && game.rules.fog)) { io.to(roomId).emit("gameState", serializeState(game)); return; }
+  const fallback = () => (game.humanSockets || []).forEach((s) => { if (s && s.emit) s.emit("gameState", serializeStateFor(game, s.id)); });
+  let ch;
+  try { ch = io.in && io.in(roomId); } catch (e) { ch = null; }
+  if (ch && typeof ch.fetchSockets === "function") {
+    ch.fetchSockets().then((list) => {
+      list.forEach((s) => s.emit("gameState", serializeStateFor(game, s.id)));
+    }).catch(fallback);
+  } else fallback();
+}
+// Round result, filtered per viewer in fog modes (hidden troop counts leak otherwise).
+function emitRoundResolved(game, round, result) {
+  if (!(game.rules && game.rules.fog)) { io.to(game.roomId).emit("roundResolved", { round, result }); return; }
+  const fallback = () => (game.humanSockets || []).forEach((s) => { if (s && s.emit) s.emit("roundResolved", { round, result: shadowResultFor(game, result, s.id) }); });
+  let ch;
+  try { ch = io.in && io.in(game.roomId); } catch (e) { ch = null; }
+  if (ch && typeof ch.fetchSockets === "function") {
+    ch.fetchSockets().then((list) => {
+      list.forEach((s) => s.emit("roundResolved", { round, result: shadowResultFor(game, result, s.id) }));
+    }).catch(fallback);
+  } else fallback();
 }
 
 // Deterministic combat. Attackers win only if A > 1.2 * D (5A > 6D).
@@ -583,6 +809,7 @@ function validatePlannedOrders(game, playerId, rawOrders) {
 // Moves a player's capital to their strongest remaining state when it is lost.
 function ensureCapitals(game, events) {
   if (!game.capitals) return;
+  if (game.rules && game.rules.hiddenCapital) return;   // Shadow War: capitals never relocate (their loss eliminates you)
   for (const pid in game.players) {
     const owned = Object.keys(game.owners).filter((c) => game.owners[c] === pid).map(Number);
     if (!owned.length) { delete game.capitals[pid]; continue; }
@@ -594,6 +821,72 @@ function ensureCapitals(game, events) {
       if (events && cur !== undefined) events.push({ t: "capital", player: pid, from: cur, to: best });
     }
   }
+}
+
+// Shadow War: picks the safest own state as capital (most neutral neighbours,
+// fewest enemy neighbours, most troops, lower id).
+function autoPickShadowCapital(game, pid) {
+  const owned = Object.keys(game.owners).filter((s) => game.owners[s] === pid).map(Number);
+  if (!owned.length) return undefined;
+  let best = owned[0], bestScore = -Infinity;
+  for (const s of owned) {
+    const nbs = game.adjacency[s] || [];
+    const neutral = nbs.filter((n) => !game.owners[n]).length;
+    const enemy = nbs.filter((n) => game.owners[n] && !isFriendlyOwner(game, pid, game.owners[n])).length;
+    const sc = neutral * 10 - enemy * 20 + (game.troops[s] || 0) - s * 0.001;
+    if (sc > bestScore) { bestScore = sc; best = s; }
+  }
+  return best;
+}
+// Round 1 (or any missing capital): everyone must have a capital before combat.
+function ensureShadowCapitals(game, events) {
+  if (!game.rules || !game.rules.hiddenCapital) return;
+  for (const pid in game.players) {
+    const pl = game.players[pid];
+    if (!pl.alive) continue;
+    const cur = game.capitals[pid];
+    if (cur !== undefined) {
+      if (game.owners[cur] === pid) continue;
+      delete game.capitals[pid];   // invalid pick (should not happen): repick below
+    }
+    const pick = autoPickShadowCapital(game, pid);
+    if (pick !== undefined) game.capitals[pid] = pick;
+  }
+}
+
+// Shadow War spy: reveals the exact troop count of one state to the spy's
+// whole side for the current round only (free action, not one of the orders).
+function shadowSpy(game, pid, stateId) {
+  const p = game.planned, rules = game.rules;
+  if (!p || !rules || !rules.fog) return { ok: false, message: "Spies are only available in Shadow War." };
+  if (p.resolving || game.phase !== "play") return { ok: false, message: "The round is resolving — try again next round." };
+  const me = game.players[pid];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated and cannot use spies." };
+  if ((p.spiesLeft[pid] || 0) <= 0) return { ok: false, message: "You have no spy uses left this match." };
+  const id = Number(stateId);
+  if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.owners, id)) return { ok: false, message: "Pick a state to spy on." };
+  const sideKey = sideKeyOf(game, pid);
+  const mine = p.spied[sideKey] || (p.spied[sideKey] = {});
+  if (Object.prototype.hasOwnProperty.call(mine, id)) return { ok: false, message: "Your side already knows that state's troops this round." };
+  p.spiesLeft[pid]--;
+  mine[id] = game.troops[id] || 0;
+  return { ok: true, state: id, count: mine[id], spiesLeft: p.spiesLeft[pid], sideKey };
+}
+
+// Shadow War: secretly choose which of your own states is your capital
+// (round 1 only, before you lock in).
+function shadowChooseCapital(game, pid, stateId) {
+  const p = game.planned, rules = game.rules;
+  if (!p || !rules || !rules.hiddenCapital) return { ok: false, message: "Capitals are chosen automatically in this mode." };
+  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
+  if (p.round !== 1) return { ok: false, message: "Your capital can only be chosen during round 1." };
+  const me = game.players[pid];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
+  if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is set." };
+  const id = Number(stateId);
+  if (!Number.isInteger(id) || game.owners[id] !== pid) return { ok: false, message: "Your capital must be one of your own states." };
+  game.capitals[pid] = id;
+  return { ok: true, state: id };
 }
 
 // Growth at the end of a round: capital +4, connected states +2, states cut
@@ -666,8 +959,8 @@ function finishPlannedGame(game, end, result) {
   game.phase = "over";
   if (game.planned) { game.planned.roundEndsAt = null; game.planned.locked = new Set(); }
   const winners = end.sideKey ? Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey) : [];
-  io.to(game.roomId).emit("roundResolved", { round: result.round, result });
-  io.to(game.roomId).emit("gameState", serializeState(game));
+  emitRoundResolved(game, result.round, result);
+  emitGameState(game);
   io.to(game.roomId).emit("gameOver", {
     winners: winners.map((p) => p.id),
     names: winners.map((p) => p.name),
@@ -685,6 +978,24 @@ function resolvePlannedRound(game) {
   p.resolving = true;
   const resolvedRound = p.round;
   const events = [];
+
+  // Shadow War: snapshot what each side could see before anything changes (used
+  // to filter the round report per viewer), then make sure capitals exist.
+  if (rules.fog) {
+    p.preVisBySide = {};
+    const sideKeys = new Set(Object.values(game.players).filter((pl) => pl.alive).map((pl) => sideKeyOf(game, pl.id)));
+    for (const k of sideKeys) p.preVisBySide[k] = shadowVisibleForSide(game, k);
+    if (rules.hiddenCapital) {
+      ensureShadowCapitals(game, null);
+      for (const pid in game.players) {
+        const pl = game.players[pid];
+        if (resolvedRound === 1 && pl.alive && game.capitals[pid] !== undefined) {
+          // tell each side where its own capitals are (filtered for enemies later)
+          events.push({ t: "capitalChosen", player: pid, state: game.capitals[pid] });
+        }
+      }
+    }
+  }
 
   // collect orders, revalidating each player's set against the current state
   const all = [];
@@ -767,6 +1078,24 @@ function resolvePlannedRound(game) {
   }
 
   // 5) eliminations + capital relocation
+  // Shadow War: losing your capital eliminates you; every state you still own
+  // becomes neutral with the troops standing on it. Your orders this round
+  // already resolved above.
+  if (rules.hiddenCapital) {
+    for (const pid in game.players) {
+      const pl = game.players[pid];
+      if (!pl.alive) continue;
+      const cap = game.capitals[pid];
+      if (cap === undefined || game.owners[cap] === pid) continue;
+      const captor = game.owners[cap] || null;
+      const lost = Object.keys(game.owners).filter((s) => game.owners[s] === pid).map(Number);
+      for (const s of lost) game.owners[s] = null;
+      pl.alive = false;
+      delete game.capitals[pid];
+      events.push({ t: "capitalLost", player: pid, capital: cap, by: captor });
+      events.push({ t: "eliminated", player: pid, cause: "capital" });
+    }
+  }
   const ownerSet = new Set(Object.values(game.owners).filter(Boolean));
   for (const pid in game.players) {
     const pl = game.players[pid];
@@ -807,10 +1136,11 @@ function resolvePlannedRound(game) {
   p.orders = {};
   p.locked = new Set();
   p.roundTradeOffers = {};
+  p.spied = {};                 // spy reveals only last for the round they were used in
   p.resolving = false;
   botPlanRound(game);
-  io.to(game.roomId).emit("roundResolved", { round: resolvedRound, result });
-  io.to(game.roomId).emit("gameState", serializeState(game));
+  emitRoundResolved(game, resolvedRound, result);
+  emitGameState(game);
   return result;
 }
 
@@ -831,9 +1161,11 @@ function startPlannedGame(game) {
   p.keyHold = {};
   p.lastResult = null;
   p.resolving = false;
+  p.spied = {};
+  p.preVisBySide = {};
   p.roundEndsAt = Date.now() + rules.roundMs;
   botPlanRound(game);
-  io.to(game.roomId).emit("gameState", serializeState(game));
+  emitGameState(game);
   if (game.interval) clearInterval(game.interval);
   game.interval = setInterval(() => {
     const g = rooms[game.roomId];
@@ -948,10 +1280,38 @@ function planBotOrders(game, botId) {
 function botPlanRound(game) {
   const p = game.planned;
   if (!p) return;
+  const rules = game.rules;
   for (const pl of Object.values(game.players)) {
     if (!pl.isBot || !pl.alive) continue;
     const v = validatePlannedOrders(game, pl.id, planBotOrders(game, pl.id));
     if (v.ok) { p.orders[pl.id] = v.orders; p.locked.add(pl.id); }
+    // Shadow War bots: pick a capital in round 1 and spend spies on hidden enemy states
+    if (rules.hiddenCapital && p.round === 1 && game.capitals[pl.id] === undefined) {
+      const pick = autoPickShadowCapital(game, pl.id);
+      if (pick !== undefined) game.capitals[pl.id] = pick;
+    }
+    if (rules.fog && (p.spiesLeft[pl.id] || 0) > 0) {
+      const sideKey = sideKeyOf(game, pl.id);
+      const vis = shadowVisibleForSide(game, sideKey);
+      const spiedNow = p.spied[sideKey] || {};
+      const mine = shadowSideStates(game, sideKey);
+      const L = BOT_PLAN_LEVELS[game.difficulty] || BOT_PLAN_LEVELS.normal;
+      const cands = [];
+      for (const idStr of Object.keys(game.owners)) {
+        const id = Number(idStr), o = game.owners[id];
+        if (!o || isFriendlyOwner(game, pl.id, o) || vis.has(id)) continue;
+        if (Object.prototype.hasOwnProperty.call(spiedNow, id)) continue;
+        // only states just beyond the visible ring (two steps from our land) are interesting
+        const near = (game.adjacency[id] || []).some((nb) => vis.has(nb));
+        if (!near) continue;
+        cands.push(id);
+      }
+      for (const id of cands) {
+        if (botHash(p.round + 17, mine[0] || 0, id) > 0.2 + 0.35 * L.aggression) continue;
+        const r = shadowSpy(game, pl.id, id);
+        if (r.ok) break;
+      }
+    }
   }
 }
 
@@ -1179,8 +1539,9 @@ function launchGame(roomId, humanSockets, settings, botCount) {
   humanSockets.forEach((s) => s.join(roomId));
   const game = createGame(roomId, humanSockets, settings, botCount);
   const flow = humanSockets.length > 0 && humanSockets.every((s) => s.supportsRules);
+  game.humanSockets = humanSockets.slice();   // fallback for per-viewer fog state when fetchSockets is unavailable
   humanSockets.forEach((s) => {
-    s.emit("matchFound", { roomId, playerId: s.id, state: serializeState(game), settings: game.settings, rulesFlow: flow });
+    s.emit("matchFound", { roomId, playerId: s.id, state: serializeStateFor(game, s.id), settings: game.settings, rulesFlow: flow });
   });
   if (flow) {
     game.rulesTimer = setTimeout(() => beginGame(game), RULES_WAIT_MS);
@@ -1504,8 +1865,9 @@ io.on("connection", (socket) => {
     if (game.planned) {
       delete game.planned.orders[socket.id];
       game.planned.locked.delete(socket.id);
+      if (game.capitals) delete game.capitals[socket.id];
       const ended = plannedAfterDeparture(game);
-      if (!ended) io.to(roomId).emit("gameState", serializeState(game));
+      if (!ended) emitGameState(game);
       return;
     }
 
@@ -1579,6 +1941,30 @@ io.on("connection", (socket) => {
     maybeAutoResolve(game);
   });
 
+  // ---- Shadow War: spies (free actions, 3 per player per match) ----
+  socket.on("spyState", (payload) => {
+    const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("spyResult", { ok: false, message: "Spies are only available in Shadow War." }); return; }
+    const r = shadowSpy(game, socket.id, stateId);
+    if (!r.ok) { socket.emit("spyResult", { ok: false, message: r.message }); return; }
+    socket.emit("spyResult", { ok: true, state: r.state, count: r.count, spiesLeft: r.spiesLeft });
+    // the spy's side (and nobody else) learns the count through its gameState
+    emitGameState(game);
+  });
+
+  // ---- Shadow War: secret capital choice during round 1 ----
+  socket.on("chooseCapital", (payload) => {
+    const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, message: "Capitals are only chosen in Shadow War." }); return; }
+    const r = shadowChooseCapital(game, socket.id, stateId);
+    if (!r.ok) { socket.emit("capitalResult", { ok: false, message: r.message }); return; }
+    socket.emit("capitalResult", { ok: true, state: r.state });
+    // own side sees the choice; enemies get no capital information
+    emitGameState(game);
+  });
+
   // ---- State trading ----
   // A trade really swaps ownership on the server: the traded states change
   // owner immediately (colour, attack authority, reinforce/attack rules and
@@ -1591,6 +1977,10 @@ io.on("connection", (socket) => {
     if (!game || game.phase !== "play" || !offerId || from !== socket.id) return;
     if (typeof offerId !== "string") return;
     if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
+    if (game.rules && game.rules.noTrading) {
+      socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
+      return;
+    }
     const toCount = (n) => Math.min(MAX_TROOPS, Math.max(0, Math.floor(Number(n) || 0)));
     // Planned modes: one trade offer per player per round.
     if (game.planned) {
@@ -1611,6 +2001,10 @@ io.on("connection", (socket) => {
     const { roomId, offerId, accept } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || game.phase !== "play") return;
+    if (game.rules && game.rules.noTrading) {
+      if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
+      return;
+    }
     const offer = game.tradeOffers[offerId];
     if (!offer) {
       if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "The offer is no longer available." });
@@ -1685,7 +2079,7 @@ io.on("connection", (socket) => {
     deliver(offer.to, offer.give, offer.giveTroops);       // offerer's troops -> receiver
     deliver(offer.from, offer.get, offer.getTroops);       // receiver's troops -> offerer
     if (game.planned) ensureCapitals(game, null);           // a traded-away capital moves to the strongest kept state
-    io.to(roomId).emit("gameState", serializeState(game));
+    emitGameState(game);
     io.to(roomId).emit("tradeResult", {
       offerId, accepted: true,
       from: offer.from, to: offer.to, give: offer.give, get: offer.get, giveTroops: offer.giveTroops, getTroops: offer.getTroops
@@ -1710,8 +2104,9 @@ io.on("connection", (socket) => {
         } else if (game.planned) {
           delete game.planned.orders[socket.id];
           game.planned.locked.delete(socket.id);
+          if (game.capitals) delete game.capitals[socket.id];
           const ended = plannedAfterDeparture(game);
-          if (!ended) io.to(roomId).emit("gameState", serializeState(game));
+          if (!ended) emitGameState(game);
         }
       }
     }
@@ -1719,7 +2114,7 @@ io.on("connection", (socket) => {
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
-app.get("/version", (req, res) => res.send("State Conquest server - v6 mastermind: planned-orders engine (30 s rounds, 3 orders, deterministic combat, capitals + key cities, growth +2/+4/cut-off 0 cap 30) plus v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
+app.get("/version", (req, res) => res.send("State Conquest server - v7 shadow: adds Shadow War (40 s rounds, 3 orders, fog of war on troop counts, 3 spies per player, secret capital in round 1, losing the capital eliminates you, no trading) on top of v6 mastermind (planned orders, capitals + key cities), v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
