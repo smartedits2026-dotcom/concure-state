@@ -736,7 +736,102 @@ if (socket) {
     }
   });
 }
+
+// Log a client-side socket/render error with context and show a way back to
+// the menu instead of leaving the user on a frozen screen.
+function logClientError(where, err) {
+  try { console.error("State Conquest client error [" + where + "]:", err); } catch (_) {}
+  const msgEl = document.getElementById("clientErrorMsg");
+  if (msgEl) {
+    msgEl.textContent = "Something went wrong (" + where + "). You can return to the menu and start a new match.";
+    msgEl.style.display = "block";
+  }
+  const btn = document.getElementById("clientErrorReturnBtn");
+  if (btn) btn.style.display = "inline-block";
+}
+
+// ---- Return to menu: full reset so a frozen/errored match can be abandoned ----
+window.returnToMenu = function returnToMenu() {
+  // stop match-side systems
+  try { if (typeof stopFxLoop === "function") stopFxLoop(); } catch (_) {}
+  try { if (typeof ChatUI !== "undefined" && ChatUI.stop) ChatUI.stop(); } catch (_) {}
+  // clear match state
+  roomId = null; myId = null; state = null; surrendered = false; spectating = false;
+  gamePhase = null; gameStartAt = 0;
+  pOrders = []; pLocked = false; pLockedTry = false; pLockedBy = []; pMoveCapMode = false; pSpyMode = false;
+  // hide UI
+  const el = (id) => document.getElementById(id);
+  ["gameDiv","banner","rulesScreen","clientErrorMsg"].forEach((id) => { const e = el(id); if (e) e.style.display = "none"; });
+  const ceBtn = el("clientErrorReturnBtn"); if (ceBtn) ceBtn.style.display = "none";
+  el("menu").style.display = "flex";
+  if (typeof statusEl !== "undefined") statusEl.textContent = "";
+  try { draw(); } catch (_) {}
+};
 </script>
+
+<!-- ---------------- PWA: service worker registration + Install App button ---------------- -->
+<script>
+(function () {
+  // Register the service worker (never serves stale HTML thanks to network-first)
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(function (e) {
+      console.warn("[pwa] SW registration failed:", e);
+    });
+  }
+
+  // Install App button (Chrome/Edge Android+Desktop via beforeinstallprompt)
+  if (!("beforeinstallprompt" in window)) {
+    // iOS Safari / unsupported: show share instructions instead
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    if (isIOS) {
+      var notice = document.createElement("div");
+      notice.id = "pwaInstallNotice";
+      notice.style.cssText = "position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:900;max-width:90vw;padding:10px 14px;border-radius:10px;background:linear-gradient(180deg,#4a6fa5,#2f4a73);color:#fff;font-size:12px;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.5)";
+      notice.textContent = "📱 To install: tap Share (□↑) then “Add to Home Screen”.";
+      document.body.appendChild(notice);
+      setTimeout(function () { notice.style.display = "none"; }, 20000);
+    }
+    return;
+  }
+
+  var deferredPrompt = null;
+  var btn = document.createElement("button");
+  btn.id = "installAppBtn";
+  btn.textContent = "⬇ Install App";
+  btn.style.cssText = "position:fixed;right:12px;top:70px;z-index:901;padding:10px 16px;border-radius:10px;font-weight:700;font-size:13px;color:#fff;background:linear-gradient(180deg,#4a6fa5,#2f4a73);border:1px solid rgba(255,255,255,.3);box-shadow:0 8px 24px rgba(0,0,0,.5)";
+  document.body.appendChild(btn);
+
+  function hideInstall() { btn.style.display = "none"; }
+
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    btn.style.display = "block";
+  });
+
+  btn.addEventListener("click", async function () {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    try { await deferredPrompt.userChoice; } catch (_) {}
+    deferredPrompt = null;
+    hideInstall();
+  });
+
+  window.addEventListener("appinstalled", function () {
+    deferredPrompt = null;
+    hideInstall();
+  });
+
+  // Hide install button when already installed (standalone / home screen)
+  function checkStandalone() {
+    return window.matchMedia("(display-mode: standalone)").matches ||
+           window.navigator.standalone === true;
+  }
+  if (checkStandalone()) hideInstall();
+  window.addEventListener("change", function () { if (checkStandalone()) hideInstall(); });
+})();
+</script>
+
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -2017,51 +2112,59 @@ let botDifficulty = ["easy", "normal", "hard"].includes(getStored("botDifficulty
 
 if (socket) {
 socket.on("matchFound", (data) => {
-  roomId = data.roomId;
-  myId = data.playerId;
-  state = data.state;
-  syncShadowChrome(state);
-  myLobbyCode = null;
-  currentLobbyData = null;
-  menu.style.display = "none";
-  customSetupScreen.style.display = "none";
-  customLobbyScreen.style.display = "none";
-  quickWaitScreen.style.display = "none";
-  gameDiv.style.display = "flex";
-  resizeCanvas();
-  draw();
-  Object.keys(reloadAt).forEach((k) => delete reloadAt[k]);
-  surrendered = false; spectating = false;
-  gameStartAt = 0;
-  startFxLoop();
-  if (isSoloGame) ChatUI.stop(); else ChatUI.start();
-  if (window.__plannedOnMatch) window.__plannedOnMatch(data);
-  if (data.rulesFlow) {
-    // Rules screen first: v9 has no auto-start timer - the server starts the
-    // match only once every connected human pressed Ready, announced with rulesBegin.
-    gamePhase = "rules";
-    showRules(data);
-  } else {
-    // Older server without the rules handshake: start right away.
-    gamePhase = "play";
-    hideRules();
-    gameStartAt = Date.now();
+  try {
+    roomId = data.roomId;
+    myId = data.playerId;
+    state = data.state;
+    syncShadowChrome(state);
+    myLobbyCode = null;
+    currentLobbyData = null;
+    menu.style.display = "none";
+    customSetupScreen.style.display = "none";
+    customLobbyScreen.style.display = "none";
+    quickWaitScreen.style.display = "none";
+    gameDiv.style.display = "flex";
+    resizeCanvas();
+    draw();
+    Object.keys(reloadAt).forEach((k) => delete reloadAt[k]);
+    surrendered = false; spectating = false;
+    gameStartAt = 0;
+    startFxLoop();
+    if (isSoloGame) ChatUI.stop(); else ChatUI.start();
+    if (window.__plannedOnMatch) window.__plannedOnMatch(data);
+    if (data.rulesFlow) {
+      // Rules screen first: v9 has no auto-start timer - the server starts the
+      // match only once every connected human pressed Ready, announced with rulesBegin.
+      gamePhase = "rules";
+      showRules(data);
+    } else {
+      // Older server without the rules handshake: start right away.
+      gamePhase = "play";
+      hideRules();
+      gameStartAt = Date.now();
+    }
+  } catch (e) {
+    logClientError("matchFound", e);
   }
 });
 
 socket.on("rulesProgress", (d) => {
-  // v9: x/y ready - who pressed Ready among the currently connected humans
-  if (!d) return;
-  rulesReadyIds = Array.isArray(d.ready) ? d.ready : [];
-  if (typeof d.total === "number") rulesTotal = d.total;
-  paintRulesStatus();
+  try {
+    // v9: x/y ready - who pressed Ready among the currently connected humans
+    if (!d) return;
+    rulesReadyIds = Array.isArray(d.ready) ? d.ready : [];
+    if (typeof d.total === "number") rulesTotal = d.total;
+    paintRulesStatus();
+  } catch (e) { logClientError("rulesProgress", e); }
 });
 
 socket.on("rulesBegin", (payload) => {
-  gamePhase = "play";
-  hideRules();
-  gameStartAt = (payload && payload.startedAt) || Date.now();
-  if (window.__plannedOnBegin) window.__plannedOnBegin(payload);
+  try {
+    gamePhase = "play";
+    hideRules();
+    gameStartAt = (payload && payload.startedAt) || Date.now();
+    if (window.__plannedOnBegin) window.__plannedOnBegin(payload);
+  } catch (e) { logClientError("rulesBegin", e); }
 });
 
 socket.on("waiting", (info) => {
@@ -2073,41 +2176,46 @@ socket.on("waiting", (info) => {
 
 if (socket) {
 socket.on("gameState", (newState) => {
-  const prev = state;
-  state = newState;
-  syncShadowChrome(state);
-  if (surrendered && spectating) releaseMyStates(state);   // your states stay free after surrendering
-  if (window.TradeSync) TradeSync.apply(state);   // keep raw server ownership for trade animations
-  detectCaptures(prev, state);
-  if (window.__plannedOnState) window.__plannedOnState(newState);
-  draw();
+  try {
+    const prev = state;
+    state = newState;
+    syncShadowChrome(state);
+    if (surrendered && spectating) releaseMyStates(state);   // your states stay free after surrendering
+    if (window.TradeSync) TradeSync.apply(state);   // keep raw server ownership for trade animations
+    detectCaptures(prev, state);
+    if (window.__plannedOnState) window.__plannedOnState(newState);
+    draw();
+  } catch (e) { logClientError("gameState", e); }
 });
 
 socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
-  // after a trade the server still names the old owner - use the state's current owner
-  if (state && state.owners && state.owners[from]) owner = state.owners[from];
-  if (state && state.owners && state.owners[to] === myId && owner !== myId) {
-    const me = state.players && state.players[myId], atk = state.players && state.players[owner];
-    const teammate = state.mode === "teams" && me && atk && me.team === atk.team;
-    if (!teammate) {
-      SFX.siren();
-      alertFx.push({ id: to, start: performance.now(), dur: duration || 1500 });
-      if (typeof turnInfo !== "undefined" && state.countries[to]) turnInfo.textContent = `⚠ ${state.countries[to].name} is under attack!`;
+  try {
+    // after a trade the server still names the old owner - use the state's current owner
+    if (state && state.owners && state.owners[from]) owner = state.owners[from];
+    if (state && state.owners && state.owners[to] === myId && owner !== myId) {
+      const me = state.players && state.players[myId], atk = state.players && state.players[owner];
+      const teammate = state.mode === "teams" && me && atk && me.team === atk.team;
+      if (!teammate) {
+        SFX.siren();
+        alertFx.push({ id: to, start: performance.now(), dur: duration || 1500 });
+        if (typeof turnInfo !== "undefined" && state.countries[to]) turnInfo.textContent = `⚠ ${state.countries[to].name} is under attack!`;
+      }
     }
-  }
-  // Troops are now actually in transit for `duration` ms (based on real
-  // distance) before the attack/reinforce effect applies on arrival.
-  spawnMoveAnimation(from, to, amount, owner, duration);
+    // Troops are now actually in transit for `duration` ms (based on real
+    // distance) before the attack/reinforce effect applies on arrival.
+    spawnMoveAnimation(from, to, amount, owner, duration);
+  } catch (e) { logClientError("troopMove", e); }
 });
 
 socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
-  gamePhase = "over";
-  hideRules();
-  if (window.__plannedOnOver) window.__plannedOnOver();
-  if (surrendered && !spectating) return;   // already showed the surrender result
-  banner.style.display = "block";
-  const isDraw = reason === "draw" || (Array.isArray(winners) && winners.length === 0);
-  const didWin = !surrendered && !isDraw && Array.isArray(winners) && winners.includes(myId);
+  try {
+    gamePhase = "over";
+    hideRules();
+    if (window.__plannedOnOver) window.__plannedOnOver();
+    if (surrendered && !spectating) return;   // already showed the surrender result
+    banner.style.display = "block";
+    const isDraw = reason === "draw" || (Array.isArray(winners) && winners.length === 0);
+    const didWin = !surrendered && !isDraw && Array.isArray(winners) && winners.includes(myId);
   if (isDraw) { /* neutral draw sting: reuse select sound */ SFX.select(); }
   else if (didWin) SFX.win(); else SFX.lose();
   const winnerNames = (names && names.length) ? names.join(", ") : "An opponent";
@@ -2132,6 +2240,57 @@ socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
   }
   if (surrendered) return;   // spectator: loss was recorded by the server on surrender
   // The server writes the finished-match history/stats; the profile listener updates the menu.
+  } catch (e) { logClientError("gameOver", e); }
+  });
+
+// ---- Server restarted mid-match: clear message + Return to menu ----
+socket.on("gameLost", (data) => {
+  try {
+    gamePhase = "over";
+    hideRules();
+    surrendered = true; spectating = true;
+    const msg = (data && data.message) || "The game server was restarted and your match was lost. Return to the menu to start a new one.";
+    banner.style.display = "block";
+    bannerText.textContent = "?? " + msg;
+    const el = (id) => document.getElementById(id);
+    el("menu").style.display = "none";
+    const ceMsg = el("clientErrorMsg"); if (ceMsg) { ceMsg.textContent = msg; ceMsg.style.display = "block"; }
+    const ceBtn = el("clientErrorReturnBtn"); if (ceBtn) ceBtn.style.display = "inline-block";
+    SFX.lose();
+  } catch (e) { logClientError("gameLost", e); }
+});
+
+// ---- Reconnect UI state ----
+let reconnectingShown = false;
+function setReconnecting(on) {
+  if (on === reconnectingShown) return;
+  reconnectingShown = on;
+  const el = (id) => document.getElementById(id);
+  const box = el("reconnectBox");
+  if (!box) return;
+  if (on) { box.style.display = "flex"; el("gameDiv").style.opacity = "0.35"; }
+  else { box.style.display = "none"; el("gameDiv").style.opacity = ""; }
+}
+
+socket.on("disconnect", () => {
+  try {
+    // brief network blip: show reconnecting UI; resumeGame will be sent on reconnect
+    setReconnecting(true);
+  } catch (e) { logClientError("disconnect", e); }
+});
+
+socket.on("reconnecting", (n) => {
+  try { setReconnecting(true); } catch (e) { logClientError("reconnecting", e); }
+});
+
+socket.on("reconnect", (attemptNumber) => {
+  try {
+    setReconnecting(false);
+    // Re-auth (id token) then ask the server to resume our last match
+    if (typeof sendSocketAuth === "function") sendSocketAuth();
+    if (roomId && socket) socket.emit("resumeGame", { roomId });
+    flashNote("Reconnected — resuming your match…");
+  } catch (e) { logClientError("reconnect", e); }
 });
 } // end if (socket)
 
@@ -2776,6 +2935,8 @@ function seededRand(seed) {
 
 let geomCache = { key: "", cells: null };
 function getGeom() {
+  // Guard: no state / no countries yet (e.g. server restarted mid-match).
+  if (!state || !state.countries || state.countries.length === 0) return null;
   const total = state.countries.length;
   const T = MAPS[selectedMap];
   const key = [canvas.width, canvas.height, selectedMap, total, state.countries[0].x, state.countries[0].y, state.countries[total - 1].x, state.countries[total - 1].y, isLiteMode() ? "L" : "H"].join("x");
@@ -3375,15 +3536,20 @@ function startView() {   // begin zoomed in on your own land; the player moves a
   }
 }
 function draw() {
-  startView();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.save();
-  const left = isLiteMode() ? 0 : shakeUntil - performance.now();
-  if (left > 0) { const m = 3.5 * (left / 240); ctx.translate((Math.random() - .5) * 2 * m, (Math.random() - .5) * 2 * m); }
-  ctx.translate(V.x, V.y); ctx.scale(V.k, V.k);   // zoom / pan
-  drawFrame();
-  ctx.restore();
+  try {
+    startView();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    const left = isLiteMode() ? 0 : shakeUntil - performance.now();
+    if (left > 0) { const m = 3.5 * (left / 240); ctx.translate((Math.random() - .5) * 2 * m, (Math.random() - .5) * 2 * m); }
+    ctx.translate(V.x, V.y); ctx.scale(V.k, V.k);   // zoom / pan
+    drawFrame();
+    ctx.restore();
+  } catch (e) {
+    // Never let a render error freeze the whole match.
+    try { console.error("draw error:", e); } catch (_) {}
+  }
 }
 function drawCooldown() {
   const now = performance.now();
@@ -4062,6 +4228,46 @@ function releaseMyStates(st) {
   document.head.appendChild(st);
   const btn = document.createElement("button");
   btn.id = "surrenderBtn"; btn.textContent = "🏳️ Surrender"; document.body.appendChild(btn);
+
+  // Return to Menu button: abandons the current match (used after errors / gameLost)
+  const retBtn = document.createElement("button");
+  retBtn.id = "returnToMenuBtn"; retBtn.textContent = "⮌ Return to Menu"; retBtn.style.display = "none";
+  retBtn.style.position = "fixed"; retBtn.style.left = "12px"; retBtn.style.bottom = "12px";
+  retBtn.style.zIndex = "45"; retBtn.style.width = "auto"; retBtn.style.padding = "9px 14px";
+  retBtn.style.fontSize = "11px"; retBtn.style.letterSpacing = "1px";
+  retBtn.style.background = "linear-gradient(180deg,#4a6fa5,#2f4a73)";
+  retBtn.style.border = "1px solid rgba(255,255,255,.3)";
+  retBtn.style.color = "#fff";
+  document.body.appendChild(retBtn);
+  retBtn.onclick = () => { returnToMenu(); flashNote("Returned to menu."); };
+
+  // Reconnecting overlay shown while Socket.IO reconnects
+  const reconBox = document.createElement("div");
+  reconBox.id = "reconnectBox"; reconBox.style.display = "none";
+  reconBox.style.position = "fixed"; reconBox.style.inset = "0"; reconBox.style.zIndex = "150";
+  reconBox.style.alignItems = "center"; reconBox.style.justifyContent = "center";
+  reconBox.style.background = "rgba(5,8,14,.6)";
+  reconBox.innerHTML = `<div style="text-align:center;color:#fff"><div style="font-size:13px;margin-bottom:8px">Reconnecting…</div><div style="width:140px;height:4px;background:#223;border-radius:2px;margin:0 auto"><div style="width:0%;height:100%;background:#f2c96b;border-radius:2px;animation:recon 1.4s infinite linear"></div></div></div>`;
+  document.body.appendChild(reconBox);
+  const rstyle = document.createElement("style");
+  rstyle.textContent = "@keyframes recon { to { transform: scaleX(1); } } @keyframes recon { from { transform: scaleX(0); } to { transform: scaleX(1); } }";
+  document.head.appendChild(rstyle);
+
+  // Client error banner + Return button shown on match errors / gameLost
+  const errMsg = document.createElement("div");
+  errMsg.id = "clientErrorMsg"; errMsg.style.display = "none";
+  errMsg.style.position = "fixed"; errMsg.style.top = "10px"; errMsg.style.left = "50%"; errMsg.style.transform = "translateX(-50%)";
+  errMsg.style.zIndex = "220"; errMsg.style.padding = "10px 16px"; errMsg.style.borderRadius = "10px";
+  errMsg.style.background = "rgba(150,40,40,.92)"; errMsg.style.color = "#fff"; errMsg.style.fontSize = "13px";
+  errMsg.style.maxWidth = "90vw"; errMsg.style.textAlign = "center";
+  document.body.appendChild(errMsg);
+  const errBtn = document.createElement("button");
+  errBtn.id = "clientErrorReturnBtn"; errBtn.textContent = "Return to Menu"; errBtn.style.display = "none";
+  errBtn.style.position = "fixed"; errBtn.style.top = "10px"; errBtn.style.right = "12px";
+  errBtn.style.zIndex = "230"; errBtn.style.padding = "8px 14px"; errBtn.style.borderRadius = "8px";
+  errBtn.style.background = "#fff"; errBtn.style.color = "#111"; errBtn.style.border = "none"; errBtn.style.fontWeight = "700";
+  errBtn.onclick = () => { returnToMenu(); };
+  document.body.appendChild(errBtn);
   const modal = document.createElement("div");
   modal.id = "surrenderModal";
   modal.innerHTML = `<div class="box"><h2>Surrender?</h2><p>You will lose this match. Choose what happens next.</p>
