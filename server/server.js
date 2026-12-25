@@ -3338,7 +3338,7 @@ app.get("/health", (req, res) => res.json({
   firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
 }));
 
-app.get("/version", (req, res) => res.send("State Conquest server - v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind and Diplomacy (Diplomacy now shows a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
+app.get("/version", (req, res) => res.send("State Conquest server - v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind, Shadow War and Diplomacy (Diplomacy/Shadow War show a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module || !module.parent) {
