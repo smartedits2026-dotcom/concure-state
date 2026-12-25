@@ -1,0 +1,23 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "displayName": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 20"
+        },
+        "wins": { ".validate": false },
+        "gamesPlayed": { ".validate": false },
+        "captures": { ".validate": false },
+        "conquered": { ".validate": false },
+        "history": { ".validate": false },
+        "$other": { ".validate": false }
+      }
+    },
+    "chats": { ".read": false, ".write": false },
+    "trades": { ".read": false, ".write": false }
+  }
+}

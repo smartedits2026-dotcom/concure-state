@@ -4,7 +4,7 @@
 
 - `index.html` — the whole game client (single file, any modern browser)
 - `server/server.js` — Node.js + Socket.IO multiplayer server (authoritative game rules)
-- `firebase.json`, `.firebaserc` — Firebase Hosting config for project `councure-the-state`
+- `firebase.json`, `.firebaserc`, `database.rules.json` — Firebase Hosting + Realtime Database rules for project `councure-the-state`
 
 The client talks to the server set by `SERVER_URL` at the top of the main script in `index.html`
 (override with `?server=https://your-url` in the address bar for testing).
@@ -14,25 +14,17 @@ The client talks to the server set by `SERVER_URL` at the top of the main script
 In the [Firebase console](https://console.firebase.google.com) for project `councure-the-state`:
 
 1. **Authentication → Sign-in method**: enable **Email/Password** (and **Google** if you offer it).
-2. **Realtime Database → Rules**: publish rules that let signed-in users read the leaderboard and only
-   write their own profile/history:
+2. **Realtime Database → Rules**: publish `database.rules.json` from this repo (see Step 2 below).
+   The rules are deliberately strict:
+   - signed-in users can read only `users/{uid}` for their own uid;
+   - clients may write only their own `users/{uid}/displayName` (1–20 characters);
+   - `wins`, `gamesPlayed`, `captures`, `conquered`, `history`, chats and trades are **denied to
+     clients** — only the server (Firebase Admin, which bypasses rules) writes stats and history.
 
-```json
-{
-  "rules": {
-    "users": {
-      ".read": "auth != null",
-      "$uid": {
-        ".write": "auth != null && auth.uid === $uid"
-      }
-    }
-  }
-}
-```
-
-> Client-side `recordGameResult` still writes `users/{uid}/history`. Server-written results (so a
-> modified client cannot forge wins) need a Firebase service account on the server — planned as a
-> separate hardening step (`FIREBASE_SERVICE_ACCOUNT` env var on Render).
+> The old browser-side `recordGameResult` / Firebase `trades/` relay has been removed. The server is
+> the only writer of results, stats and history, so a modified client cannot forge wins. Results
+> require `FIREBASE_SERVICE_ACCOUNT` on Render; without it the game still plays, but no stats or
+> history are recorded.
 
 ## Step 1 — Deploy the server (Render)
 
@@ -41,13 +33,16 @@ The server is a normal Node service:
 - **Root directory**: `server`
 - **Build command**: `npm install`
 - **Start command**: `npm start` (runs `node server.js`)
-- **Health check**: `GET /version` returns a short version string
+- **Health check**: `GET /version` returns a short version string; `GET /health` returns JSON
+  including `firebaseAdmin: true|false` (no secrets)
 
-Optional environment variables (defaults in parentheses):
+Environment variables (defaults in parentheses):
 
 | Variable | Meaning |
 | --- | --- |
 | `PORT` | Port to listen on (Render sets this automatically) |
+| `FIREBASE_SERVICE_ACCOUNT` | **Required for live stats/history.** The Firebase service-account key JSON (raw JSON, a JSON string, or base64 of the JSON). Create it in Firebase Console → Project settings → Service accounts → Generate new private key, then paste it into Render's environment settings. Never commit it to this repo. |
+| `FIREBASE_DATABASE_URL` | Realtime Database URL (default `https://councure-the-state-default-rtdb.firebaseio.com`) |
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
 | `RULES_WAIT_MS` (20000) | Max time on the rules screen before the match starts anyway |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
@@ -64,12 +59,30 @@ Quick Match **never** adds bots on its own: after the wait timer the player is o
 shows the new version, then publish the client. The new client relies on the new server's
 rules handshake and setup protocol.
 
-## Step 2 — Publish the client
+## Step 2 — Publish the database rules and client
 
+After Render shows the new server version and (when Admin is configured) `/health` reports
+`firebaseAdmin: true`:
+
+- **Realtime Database rules**: `firebase deploy --only database --project councure-the-state`
+  (publishes `database.rules.json`; required before relying on server-written results)
 - **Firebase Hosting**: `firebase deploy --only hosting --project councure-the-state`
 - **Netlify**: site `statecounquestcom` serves the same `index.html`
 
 Both hosts must serve the same `index.html` as the repo root.
+
+Quick verification from a signed-in browser console (or any Firebase client):
+
+```js
+// Allowed: own display name
+await db.ref("users/" + auth.currentUser.uid + "/displayName").set("MyName");
+// Denied (PERMISSION_DENIED): stats/history/trades/chats or another user's profile
+await db.ref("users/" + auth.currentUser.uid + "/wins").set(999);
+await db.ref("users/" + auth.currentUser.uid + "/history").push({ result: "win" });
+await db.ref("users/someone-else/displayName").set("x");
+await db.ref("trades/test").set({});
+await db.ref("chats/test").set({});
+```
 
 ## Step 3 — What to test
 
@@ -208,9 +221,10 @@ Pick **Diplomacy** on any setup screen. It uses the planned-orders engine with t
   are private to the two sides. Attacking a partner **breaks the pact publicly** and the breaker's
   side gains **0 troops in the growth step of the next round**. Pacts end when a side is eliminated
   or surrenders (or the host turns pacts off).
-- **Trading**: one outgoing offer per player per round; offers expire at round end; accepted trades
-  execute immediately and cancel any queued orders involving the traded states. Bots answer offers
-  but never send them.
+- **Trading**: one outgoing offer per player per round; unanswered offers expire on the server after
+  25 seconds; accepted trades execute immediately and cancel any queued orders involving the traded
+  states. Offers and answers travel only over Socket.IO (no browser Firebase `trades/` relay). Bots
+  are answered by the server (after a short pause) and never send offers.
 - **Chat**: server-relayed over Socket.IO with per-audience filtering (no public channel in
   Diplomacy: **side chat + private messages**). Rapid keeps Everyone (+ Team) + PMs; other team
   modes use side chat + PMs; Mastermind/Shadow FFA are PM only. Firebase `chats/` is no longer used.
@@ -230,7 +244,15 @@ MASTERMIND_ROUND_MS=5000 SHADOW_ROUND_MS=8000 DIPLOMACY_ROUND_MS=8000 PORT=3000 
   where you can only expand into neutral states, then attacks on players (attackers must outnumber
   defenders), last side holding states wins. Team Up teammates share a colour and can reinforce each other.
 - Mastermind, Shadow War and Diplomacy are all live (see above).
-- Results/history keep the chosen mode (`gameMode`, so `mastermind`, `shadow` and `diplomacy` are recorded);
-  summary, rules and round results explain why a planned-orders match ended.
+- Results/history are written by the game server as `win`, `loss` or `draw` and keep the chosen mode
+  (`gameMode`, so `mastermind`, `shadow` and `diplomacy` are recorded); summary, rules and round
+  results explain why a planned-orders match ended. The history screen shows draws separately and
+  does not count them as losses. Surrender, leave and disconnect are recorded as a loss for the
+  departing player only; the remaining players are recorded when the match ends.
 - Player names are rendered as plain text everywhere in lobbies and history (HTML is never parsed).
-- Accounts are Firebase Auth; stats, games played, history and leaderboard live in the Realtime Database.
+- Accounts are Firebase Auth. Signed-in clients read only their own profile live (`users/{uid}`),
+  and the server verifies Firebase ID tokens (`auth` Socket.IO event) before attaching a uid to a
+  player, so only server-verified players can have results written for them.
+- Stats, games played and history live in the Realtime Database. Client writes to
+  `wins`/`gamesPlayed`/`captures`/`conquered`/`history`, `chats/` and `trades/` are denied by
+  `database.rules.json`.

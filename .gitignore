@@ -1,2 +1,3 @@
 .firebase/
+.netlify/
 node_modules/

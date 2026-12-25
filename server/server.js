@@ -10,6 +10,36 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
+// ---- Firebase Admin (server-verified identity + server-written results) ----
+// Optional: when FIREBASE_SERVICE_ACCOUNT is set (the service-account JSON as
+// one env var, or base64 of it), the server verifies Firebase ID tokens and is
+// the ONLY writer of users/{uid} stats and history. Without it the game still
+// runs, but results are not recorded and the hardened database rules reject
+// client-side stat writes.
+const firebaseState = { admin: null, db: null, initError: null };
+(function initFirebaseAdmin() {
+  let raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!raw) return;
+  try {
+    let cred;
+    try { cred = JSON.parse(raw); }
+    catch (e) { cred = JSON.parse(Buffer.from(String(raw).trim(), "base64").toString("utf8")); }   // base64-encoded JSON support
+    if (typeof cred === "string") cred = JSON.parse(cred);
+    if (!cred || cred.type !== "service_account") throw new Error("FIREBASE_SERVICE_ACCOUNT is not a service-account JSON");
+    if (cred.private_key) cred.private_key = String(cred.private_key).replace(/\\n/g, "\n");
+    const admin = require("firebase-admin");
+    if (!admin.apps.length) admin.initializeApp({
+      credential: admin.credential.cert(cred),
+      databaseURL: process.env.FIREBASE_DATABASE_URL || "https://councure-the-state-default-rtdb.firebaseio.com"
+    });
+    firebaseState.admin = admin;
+    firebaseState.db = admin.database();
+  } catch (e) {
+    firebaseState.initError = e.message;
+    console.error("Firebase Admin disabled:", e.message);
+  }
+})();
+
 const TICK_MS = 1000;          // game tick every 1 second (Rapid)
 const GROWTH_PER_TICK = 1;      // troops gained per tick per territory
 const MAX_TROOPS = 999;
@@ -388,7 +418,8 @@ function createGame(roomId, humanSockets, settings, botCount) {
   const humanIds = [];
   humanSockets.forEach((s, i) => {
     humanIds.push(s.id);
-    players[s.id] = { id: s.id, name: cleanName(s.displayName || `Player ${i + 1}`), isBot: false, alive: true };
+    const uid = s.data && typeof s.data.uid === "string" ? s.data.uid : (typeof s.uid === "string" ? s.uid : null);
+    players[s.id] = { id: s.id, name: cleanName(s.displayName || `Player ${i + 1}`), isBot: false, alive: true, uid };
   });
   botCount = Math.max(0, Math.min(MAX_PLAYERS - humanIds.length, Math.floor(Number(botCount) || 0)));
   const botIds = [];
@@ -438,6 +469,7 @@ function createGame(roomId, humanSockets, settings, botCount) {
     roomId,
     gameMode: settings.gameMode,
     settings: Object.assign({}, settings),
+    solo: !!settings.solo,           // true only for Solo vs bots (mode label "Solo" in history)
     countries: set.countries,
     adjacency: set.adjacency,
     owners,
@@ -455,9 +487,12 @@ function createGame(roomId, humanSockets, settings, botCount) {
     chatNextId: 0,
     phase: "rules",
     rulesReady: new Set(),
-    rulesTimer: null
+    rulesTimer: null,
+    stats: {},             // per-player captures / conquered / claimed / peak / captured list (server-tracked)
+    recorded: {}           // human player ids whose result was already written to Firebase
   };
   if (isPlannedMode(settings.gameMode)) initPlannedGame(game);
+  initGameStats(game);
   rooms[roomId] = game;
   return game;
 }
@@ -478,6 +513,96 @@ function serializeState(game) {
   };
   if (game.planned) out.planned = plannedPublicView(game);
   return out;
+}
+
+// ---- Server-side per-player match stats (used for server-written history) ----
+function countStatesOf(game, pid) {
+  let n = 0;
+  for (const k in game.owners) if (game.owners[k] === pid) n++;
+  return n;
+}
+function initGameStats(game) {
+  game.stats = {};
+  for (const pid in game.players) {
+    game.stats[pid] = { captures: 0, conquered: 0, claimed: 0, peak: countStatesOf(game, pid), list: [] };
+  }
+}
+// Single place where ownership changes: keeps owners and per-player stats in sync.
+function setOwner(game, tId, nextOwner) {
+  if (!game || !game.owners) return null;
+  const prev = game.owners[tId] || null;
+  const next = nextOwner || null;
+  if (prev === next) return prev;
+  game.owners[tId] = next;
+  if (next && game.stats && game.stats[next]) {
+    const s = game.stats[next];
+    s.captures++;
+    if (prev) s.conquered++; else s.claimed++;
+    if (s.list.length < 60) {
+      const c = game.countries && game.countries[tId];
+      const prevPl = prev && game.players && game.players[prev];
+      s.list.push({ n: c && c.name ? String(c.name) : String(tId), f: prevPl ? String(prevPl.name || "") : "" });
+    }
+    s.peak = Math.max(s.peak || 0, countStatesOf(game, next));
+  }
+  return prev;
+}
+
+// Verify a Firebase ID token (called on the socket "auth" event). Returns the
+// decoded token or null; never throws.
+async function verifyFirebaseToken(idToken) {
+  if (!firebaseState.admin || typeof idToken !== "string" || !idToken) return null;
+  try { return await firebaseState.admin.auth().verifyIdToken(idToken); } catch (e) { return null; }
+}
+
+// Write one finished match for every eligible human player (server-authoritative).
+// outcome: { winners: [socketIds], draw: boolean, reason, only: [socketIds]? }
+// `only` records just those players (used when a player surrenders mid-match).
+async function recordGameResults(game, outcome) {
+  const db = firebaseState.db;
+  if (!db || !game || !game.players) return 0;
+  if (!game.recorded) game.recorded = {};
+  const winners = new Set((outcome && outcome.winners) || []);
+  const isDraw = !!(outcome && outcome.draw);
+  const only = outcome && Array.isArray(outcome.only) ? new Set(outcome.only) : null;
+  const humans = Object.values(game.players).filter((p) => !p.isBot && p.uid && (!only || only.has(p.id)) && !game.recorded[p.id]);
+  const solo = !!game.solo;
+  let written = 0;
+  for (const h of humans) {
+    game.recorded[h.id] = true;   // mark first: a disconnect/tick race can never write twice
+    const s = (game.stats && game.stats[h.id]) || { captures: 0, conquered: 0, claimed: 0, peak: 0, list: [] };
+    const didWin = !only && !isDraw && winners.has(h.id);
+    const result = isDraw ? "draw" : didWin ? "win" : "loss";
+    const entry = {
+      result, timestamp: Date.now(),
+      map: (game.settings && game.settings.map) || "classic",
+      mode: solo ? "Solo" : (game.mode === "teams" ? "Team" : "Online"),
+      gameMode: game.gameMode || "rapid",
+      countries: game.countries ? game.countries.length : ((game.settings && game.settings.countries) || 0),
+      players: Object.keys(game.players).length,
+      seconds: Math.max(0, Math.round((Date.now() - (game.startedAt || Date.now())) / 1000)),
+      captures: s.captures || 0, conquered: s.conquered || 0, claimed: s.claimed || 0, peak: s.peak || 0,
+      captured: Array.isArray(s.list) ? s.list.slice(0, 60) : []
+    };
+    try {
+      const ref = db.ref("users/" + h.uid);
+      await ref.transaction((cur) => {
+        const d = cur && typeof cur === "object" ? cur : {};
+        d.displayName = d.displayName || h.name;
+        d.gamesPlayed = (Number(d.gamesPlayed) || 0) + 1;
+        if (result === "win") d.wins = (Number(d.wins) || 0) + 1;
+        else if (d.wins === undefined) d.wins = 0;
+        d.captures = (Number(d.captures) || 0) + entry.captures;
+        d.conquered = (Number(d.conquered) || 0) + entry.conquered;
+        return d;
+      });
+      await ref.child("history").push(entry);
+      written++;
+    } catch (e) {
+      console.error("recordGameResults failed for", h.uid, e && e.message);
+    }
+  }
+  return written;
 }
 
 function checkGameOver(game) {
@@ -1330,16 +1455,19 @@ function finishPlannedGame(game, end, result) {
   game.phase = "over";
   if (game.planned) { game.planned.roundEndsAt = null; game.planned.locked = new Set(); }
   const winners = end.sideKey ? Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey) : [];
+  const winnerIds = winners.map((p) => p.id);
+  const isDraw = end.reason === "draw" || !end.sideKey;
   emitRoundResolved(game, result.round, result);
   emitGameState(game);
   io.to(game.roomId).emit("gameOver", {
-    winners: winners.map((p) => p.id),
+    winners: winnerIds,
     names: winners.map((p) => p.name),
     teamMode: game.mode === "teams",
     reason: end.reason,
     sideKey: end.sideKey || null,
     round: result.round
   });
+  recordGameResults(game, { winners: winnerIds, draw: isDraw, reason: end.reason }).catch(() => {});
   delete rooms[game.roomId];
 }
 
@@ -1437,7 +1565,7 @@ function resolvePlannedRound(game) {
       const D = game.troops[to] || 0;
       const b = resolveBattle(a.amount, D);
       if (b.captured) {
-        game.owners[to] = a.owner;
+        setOwner(game, to, a.owner);
         game.troops[to] = b.attackersLeft;
         events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "captured", troopsAfter: b.attackersLeft, prevOwner: curOwner });
       } else if (b.defendersLeft > 0) {
@@ -1445,7 +1573,7 @@ function resolvePlannedRound(game) {
         events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "repelled", troopsAfter: b.defendersLeft, prevOwner: curOwner });
       } else {
         // mutual annihilation: the state is left unowned and empty
-        if (curOwner) game.owners[to] = null;
+        if (curOwner) setOwner(game, to, null);
         game.troops[to] = 0;
         events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "destroyed", troopsAfter: 0, prevOwner: curOwner });
       }
@@ -1475,7 +1603,7 @@ function resolvePlannedRound(game) {
       if (cap === undefined || game.owners[cap] === pid) continue;
       const captor = game.owners[cap] || null;
       const lost = Object.keys(game.owners).filter((s) => game.owners[s] === pid).map(Number);
-      for (const s of lost) game.owners[s] = null;
+      for (const s of lost) setOwner(game, s, null);
       pl.alive = false;
       delete game.capitals[pid];
       events.push({ t: "capitalLost", player: pid, capital: cap, by: captor });
@@ -1885,7 +2013,7 @@ function applyArrival(game, move) {
     game.troops[toId] = Math.min(MAX_TROOPS, game.troops[toId] + sendAmount);
   } else {
     if (sendAmount > game.troops[toId]) {
-      game.owners[toId] = attackerOwner;
+      setOwner(game, toId, attackerOwner);
       game.troops[toId] = sendAmount - game.troops[toId];
     } else {
       game.troops[toId] -= sendAmount;
@@ -1934,11 +2062,13 @@ function startGameLoop(game) {
     io.to(game.roomId).emit("gameState", serializeState(game));
 
     if (result) {
+      const winnerIds = result.winners.map((p) => p.id);
       io.to(game.roomId).emit("gameOver", {
-        winners: result.winners.map((p) => p.id),
+        winners: winnerIds,
         names: result.winners.map((p) => p.name),
         teamMode: game.mode === "teams"
       });
+      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
       clearInterval(game.interval);
       delete rooms[game.roomId];
     }
@@ -2090,9 +2220,107 @@ function removeSocketFromLobby(socket) {
   broadcastLobby(lobby);
 }
 
+// ---- Trade helpers (shared by the relay handlers; ownership is only ever
+// changed on the server) ----
+function tradeSpareOf(game, pid, tradedIds) {
+  return Object.keys(game.owners).map(Number)
+    .filter((t) => game.owners[t] === pid && !tradedIds.includes(t))
+    .reduce((a, t) => a + Math.max(0, (game.troops[t] || 0) - 1), 0);
+}
+function tradeValidationError(game, offer) {
+  if (!offer) return "The offer is no longer available.";
+  if (Date.now() - offer.ts > TRADE_TTL_MS) return "The offer expired.";
+  const from = game.players[offer.from], to = game.players[offer.to];
+  if (!from || !from.alive || !to || !to.alive) return "A player is no longer in the match.";
+  if (offer.give.some((t) => game.owners[t] !== offer.from) || offer.get.some((t) => game.owners[t] !== offer.to)) {
+    return "The states changed hands - offer no longer valid.";
+  }
+  if (!offer.give.length && !offer.get.length && !offer.giveTroops && !offer.getTroops) return "Empty offer.";
+  const count = (pid) => Object.values(game.owners).filter((o) => o === pid).length;
+  if (count(offer.from) - offer.give.length + offer.get.length < 1 ||
+      count(offer.to) - offer.get.length + offer.give.length < 1) {
+    return "A player must keep at least one state.";
+  }
+  if (offer.giveTroops > tradeSpareOf(game, offer.from, offer.give)) return "The offerer doesn't have that many spare troops.";
+  if (offer.getTroops > tradeSpareOf(game, offer.to, offer.get)) return "The other player doesn't have that many spare troops.";
+  return null;
+}
+function tradeBotValue(game, ids, extraTroops) {
+  return ids.reduce((s, i) => s + 10 + (game.troops[i] || 0), 0) + (extraTroops || 0);
+}
+// Bots answer for themselves on the server now (no client-side bot proxy).
+function botTradeDecision(game, offer) {
+  if (tradeValidationError(game, offer)) return false;
+  const need = { easy: 0.7, normal: 0.9, hard: 1.15 }[game.difficulty] || 0.9;
+  const offered = tradeBotValue(game, offer.give, offer.giveTroops);
+  const asked = tradeBotValue(game, offer.get, offer.getTroops);
+  const asksForSomething = !!(offer.get.length || offer.getTroops);
+  const givesSomething = !!(offer.give.length || offer.giveTroops);
+  if (asksForSomething && offered < asked * need) return false;
+  if (!givesSomething && asksForSomething) return false;
+  return true;
+}
+// Release a player's states to neutral and mark them out (surrender / leave /
+// disconnect all share this). Stats are kept: what they took still counts.
+function releasePlayerFromBoard(game, pid) {
+  for (const tId in game.owners) {
+    if (game.owners[tId] === pid) setOwner(game, tId, null);
+  }
+  const pl = game.players[pid];
+  if (pl) pl.alive = false;
+  if (game.planned) {
+    delete game.planned.orders[pid];
+    game.planned.locked.delete(pid);
+    if (game.capitals) delete game.capitals[pid];
+  }
+}
+function recordDepartureLoss(game, pid) {
+  if (!game || game.phase !== "play") return;
+  recordGameResults(game, { only: [pid], winners: [], draw: false, reason: "left" }).catch(() => {});
+}
+
 io.on("connection", (socket) => {
+  // ---- Firebase identity: the client sends its ID token on login / reconnect.
+  // Only a verified token gives the socket a uid, and only that uid can have
+  // results written for it. An empty/invalid token clears the identity.
+  socket.on("auth", async (payload) => {
+    // Game creation waits for any in-flight verification (auth is always sent
+    // before findMatch/startCustomMatch), so a fast click cannot start a match
+    // before the verified uid is attached.
+    let release;
+    const pending = new Promise((r) => { release = r; });
+    socket.__authPending = pending;
+    try {
+      const idToken = payload && typeof payload.idToken === "string" ? payload.idToken : null;
+      socket.__authSeq = (socket.__authSeq || 0) + 1;
+      const seq = socket.__authSeq;
+      if (!idToken) {
+        socket.data.uid = null; socket.uid = null;
+        socket.emit("authResult", { ok: false });
+        return;
+      }
+      const decoded = await verifyFirebaseToken(idToken);
+      if (seq !== socket.__authSeq) return;   // superseded by a newer auth event
+      if (decoded && decoded.uid) {
+        socket.data.uid = decoded.uid; socket.uid = decoded.uid;
+        socket.emit("authResult", { ok: true, uid: decoded.uid });
+      } else {
+        socket.data.uid = null; socket.uid = null;
+        socket.emit("authResult", { ok: false });
+      }
+    } finally {
+      release();
+      if (socket.__authPending === pending) socket.__authPending = null;
+    }
+  });
+  async function waitForSocketAuth(s) {
+    const pending = s.__authPending;
+    if (pending) { try { await pending; } catch (e) {} }
+  }
+
   // ---- Solo vs bots and Quick Match ----
-  socket.on("findMatch", (payload) => {
+  socket.on("findMatch", async (payload) => {
+    await waitForSocketAuth(socket);
     const raw = payload && typeof payload === "object" ? payload : {};
     socket.displayName = cleanName(raw.displayName);
     socket.supportsRules = !!raw.rulesFlow;
@@ -2112,6 +2340,7 @@ io.on("connection", (socket) => {
       }, { minPlayers: 2 });
       if (!settings) { socket.emit("setupError", { message: "That game mode is not available yet." }); return; }
       settings.bots = bots;
+      settings.solo = true;
       launchGame(newRoomId("room"), [socket], settings, bots);
       return;
     }
@@ -2244,7 +2473,8 @@ io.on("connection", (socket) => {
   });
 
   // ---- Custom match: host starts; exactly the requested number of bots is added ----
-  socket.on("startCustomMatch", (payload) => {
+  socket.on("startCustomMatch", async (payload) => {
+    await waitForSocketAuth(socket);
     const raw = payload && typeof payload === "object" ? payload : {};
     const code = (raw.code || "").toString().trim().toUpperCase();
     const lobby = customLobbies[code];
@@ -2285,17 +2515,51 @@ io.on("connection", (socket) => {
     removeSocketFromLobby(socket);
   });
 
+  // Relocate/resolve after a surrender: same board treatment as leaving, but
+  // the socket stays in the room so the player can keep spectating.
+  function afterPlayerSurrender(game, roomId, socketId) {
+    const me = game.players[socketId];
+    if (!me || !me.alive) return;
+    releasePlayerFromBoard(game, socketId);
+    recordDepartureLoss(game, socketId);
+    if (game.planned) {
+      const ended = plannedAfterDeparture(game);
+      if (!ended) emitGameState(game);
+      return;
+    }
+    const result = checkGameOver(game);
+    io.to(roomId).emit("gameState", serializeState(game));
+    if (result) {
+      const winnerIds = result.winners.map((p) => p.id);
+      io.to(roomId).emit("gameOver", {
+        winners: winnerIds,
+        names: result.winners.map((p) => p.name),
+        teamMode: game.mode === "teams"
+      });
+      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+      clearInterval(game.interval);
+      if (game.rulesTimer) clearTimeout(game.rulesTimer);
+      delete rooms[roomId];
+    }
+  }
+
+  // ---- Surrender (the player is recorded as a loss right away) ----
+  socket.on("surrender", (payload) => {
+    const roomId = payload && payload.roomId;
+    const game = rooms[roomId];
+    if (!game || game.phase !== "play" || !game.players[socket.id]) return;
+    afterPlayerSurrender(game, roomId, socket.id);
+  });
+
   // ---- Player voluntarily leaves an in-progress game (stays connected) ----
-  socket.on("leaveGame", ({ roomId }) => {
+  socket.on("leaveGame", (payload) => {
+    const roomId = payload && payload.roomId;
     const game = rooms[roomId];
     if (!game || !game.players[socket.id]) return;
 
     // release their territories to neutral, same treatment as a disconnect,
     // but the game keeps running for everyone else
-    for (const tId in game.owners) {
-      if (game.owners[tId] === socket.id) game.owners[tId] = null;
-    }
-    game.players[socket.id].alive = false;
+    releasePlayerFromBoard(game, socket.id);
     socket.leave(roomId);
 
     if (game.phase === "rules") {
@@ -2303,11 +2567,9 @@ io.on("connection", (socket) => {
       checkRulesReady(game);
       return;
     }
+    recordDepartureLoss(game, socket.id);
 
     if (game.planned) {
-      delete game.planned.orders[socket.id];
-      game.planned.locked.delete(socket.id);
-      if (game.capitals) delete game.capitals[socket.id];
       const ended = plannedAfterDeparture(game);
       if (!ended) emitGameState(game);
       return;
@@ -2316,11 +2578,13 @@ io.on("connection", (socket) => {
     const result = checkGameOver(game);
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
+      const winnerIds = result.winners.map((p) => p.id);
       io.to(roomId).emit("gameOver", {
-        winners: result.winners.map((p) => p.id),
+        winners: winnerIds,
         names: result.winners.map((p) => p.name),
         teamMode: game.mode === "teams"
       });
+      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
       clearInterval(game.interval);
       if (game.rulesTimer) clearTimeout(game.rulesTimer);
       delete rooms[roomId];
@@ -2440,83 +2704,35 @@ io.on("connection", (socket) => {
     emitGameState(game);
   });
 
-  // ---- State trading ----
-  // A trade really swaps ownership on the server: the traded states change
-  // owner immediately (colour, attack authority, reinforce/attack rules and
-  // rocket colour all follow the new owner) and the troops stay on each state.
-  const toIdList = (a) => (Array.isArray(a) ? a : a ? Object.values(a) : []).map(Number).filter((n) => Number.isInteger(n));
+  // ---- State trading (fully server-authoritative relay) ----
+  // The server validates and stores every offer, delivers it to the receiver,
+  // answers on behalf of bots, handles cancel / decline / expiry, and performs
+  // the ownership swap. The browser no longer reads or writes Firebase "trades/".
+  const toIdList = (a, game) => [...new Set((Array.isArray(a) ? a : a ? Object.values(a) : [])
+    .map(Number).filter((n) => Number.isInteger(n) && n >= 0 && game.owners[n] !== undefined))];
+  const clearTradeTimer = (offer) => {
+    if (offer && offer.timer) { clearTimeout(offer.timer); offer.timer = null; }
+    if (offer && offer.botTimer) { clearTimeout(offer.botTimer); offer.botTimer = null; }
+  };
+  const dropTradeOffer = (game, offer) => {
+    clearTradeTimer(offer);
+    if (game.tradeOffers[offer.offerId] === offer) delete game.tradeOffers[offer.offerId];
+  };
+  const emitTradeUpdate = (offer, status, reason) => {
+    io.to(offer.from).to(offer.to).emit("tradeUpdate", {
+      offerId: offer.offerId, status, from: offer.from, to: offer.to, reason: reason || null
+    });
+  };
 
-  socket.on("tradeOffer", (payload) => {
-    const { roomId, offerId, from, to, give, get, giveTroops, getTroops } = payload && typeof payload === "object" ? payload : {};
-    const game = rooms[roomId];
-    if (!game || game.phase !== "play" || !offerId || from !== socket.id) return;
-    if (typeof offerId !== "string") return;
-    if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
-    if (game.rules && game.rules.noTrading) {
-      socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
-      return;
-    }
-    const toCount = (n) => Math.min(MAX_TROOPS, Math.max(0, Math.floor(Number(n) || 0)));
-    // Planned modes: one trade offer per player per round.
-    if (game.planned) {
-      if (game.planned.roundTradeOffers[from]) {
-        socket.emit("tradeResult", { offerId, accepted: false, reason: "One trade offer per round — you already sent yours this round." });
-        return;
-      }
-      game.planned.roundTradeOffers[from] = offerId;
-    }
-    game.tradeOffers[offerId] = { offerId, from, to, give: toIdList(give), get: toIdList(get), giveTroops: toCount(giveTroops), getTroops: toCount(getTroops), ts: Date.now() };
-    // drop stale offers so the table can't grow forever
-    for (const id in game.tradeOffers) {
-      if (Date.now() - game.tradeOffers[id].ts > TRADE_TTL_MS * 2) delete game.tradeOffers[id];
-    }
-  });
-
-  socket.on("tradeResponse", (payload) => {
-    const { roomId, offerId, accept } = payload && typeof payload === "object" ? payload : {};
-    const game = rooms[roomId];
-    if (!game || game.phase !== "play") return;
-    if (game.rules && game.rules.noTrading) {
-      if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
-      return;
-    }
-    const offer = game.tradeOffers[offerId];
-    if (!offer) {
-      if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "The offer is no longer available." });
-      return;
-    }
-    // only the receiver may accept - or the offerer, on behalf of a bot receiver
-    const receiver = game.players[offer.to];
-    const allowed = socket.id === offer.to || (receiver && receiver.isBot && socket.id === offer.from);
-    if (!allowed) return;
-    delete game.tradeOffers[offerId];
-    if (!accept) return;
-
-    const fail = (reason) => {
-      socket.emit("tradeResult", { offerId, accepted: false, reason });
-      const other = socket.id === offer.from ? offer.to : offer.from;
-      io.to(other).emit("tradeResult", { offerId, accepted: false, reason });
-    };
-    if (Date.now() - offer.ts > TRADE_TTL_MS) return fail("The offer expired.");
-    if (offer.give.some((t) => game.owners[t] !== offer.from) || offer.get.some((t) => game.owners[t] !== offer.to)) {
-      return fail("The states changed hands - offer no longer valid.");
-    }
-    if (!offer.give.length && !offer.get.length && !offer.giveTroops && !offer.getTroops) return fail("Empty offer.");
-    const count = (pid) => Object.values(game.owners).filter((o) => o === pid).length;
-    if (count(offer.from) - offer.give.length + offer.get.length < 1 ||
-        count(offer.to) - offer.get.length + offer.give.length < 1) {
-      return fail("A player must keep at least one state.");
-    }
-
-    // Swap ownership for real. The troops that are standing on each state go
-    // with it to the new owner, who can now command that state (attack from it,
-    // reinforce it) - and enemies attacking it now fight those troops.
-    // Extra troops come from each player's OTHER states (states in the trade carry their own army), always
-    // leaving at least 1 troop on every state they keep.
+  // Validate and perform an accepted swap. Returns { ok:true } or { ok:false, reason }.
+  // The troops that are standing on each state go with it to the new owner, who
+  // can now command that state (attack from it, reinforce it) - and enemies
+  // attacking it now fight those troops. Extra troops come from each player's
+  // OTHER states, always leaving at least 1 troop on every state they keep.
+  function acceptTrade(game, offer) {
+    const err = tradeValidationError(game, offer);
+    if (err) return { ok: false, reason: err };
     const keptOf = (pid, tradedIds) => Object.keys(game.owners).map(Number).filter((t) => game.owners[t] === pid && !tradedIds.includes(t));
-    const spareOf = (pid, tradedIds) => keptOf(pid, tradedIds).reduce((a, t) => a + Math.max(0, game.troops[t] - 1), 0);
-    if (offer.giveTroops > spareOf(offer.from, offer.give)) return fail("The offerer doesn't have that many spare troops.");
-    if (offer.getTroops > spareOf(offer.to, offer.get)) return fail("The other player doesn't have that many spare troops.");
     const takeTroops = (pid, tradedIds, n) => {          // draw n troops from the strongest kept states first
       keptOf(pid, tradedIds).sort((a, b) => game.troops[b] - game.troops[a]).forEach((t) => {
         const take = Math.min(n, Math.max(0, game.troops[t] - 1)); game.troops[t] -= take; n -= take;
@@ -2525,10 +2741,10 @@ io.on("connection", (socket) => {
     takeTroops(offer.from, offer.give, offer.giveTroops);
     takeTroops(offer.to, offer.get, offer.getTroops);
 
-    // Troops travel with their owner's army: the troops that were on the states `from` gave away move to the
-    // states `from` receives, and vice-versa (Blue gives Pakistan 30 / Yellow gives India 50 -> Yellow's
-    // Pakistan gets 50 and Blue's India gets 30). With several states on a side the incoming army is split
-    // evenly (min 1 each). A gift (one side empty) has nothing to swap, so troops simply stay on the state.
+    // Troops travel with their owner's army: the troops that were on the states
+    // `from` gave away move to the states `from` receives, and vice-versa.
+    // With several states on a side the incoming army is split evenly (min 1 each).
+    // A gift (one side empty) has nothing to swap, so troops simply stay on the state.
     const sum = (ids) => ids.reduce((a, t) => a + (game.troops[t] || 0), 0);
     const fromArmy = sum(offer.give), toArmy = sum(offer.get);
     const spread = (ids, total) => {
@@ -2536,8 +2752,8 @@ io.on("connection", (socket) => {
       ids.forEach((t, i) => { game.troops[t] = Math.min(MAX_TROOPS, i === 0 ? Math.max(1, total - base * (ids.length - 1)) : base); });
     };
     const swapTroops = offer.give.length > 0 && offer.get.length > 0;
-    offer.give.forEach((t) => { game.owners[t] = offer.to; });
-    offer.get.forEach((t) => { game.owners[t] = offer.from; });
+    offer.give.forEach((t) => { setOwner(game, t, offer.to); });
+    offer.get.forEach((t) => { setOwner(game, t, offer.from); });
     if (swapTroops) {
       spread(offer.get, fromArmy);    // states now owned by the offerer receive the offerer's old troops
       spread(offer.give, toArmy);     // states now owned by the receiver receive the receiver's old troops
@@ -2557,11 +2773,118 @@ io.on("connection", (socket) => {
       ensureCapitals(game, null);                           // a traded-away capital moves to the strongest kept state
       cancelOrdersForTradedStates(game, offer.give.concat(offer.get));
     }
+    return { ok: true };
+  }
+
+  function finishAcceptedTrade(game, offer) {
+    const res = acceptTrade(game, offer);
+    if (!res.ok) {
+      io.to(offer.from).to(offer.to).emit("tradeResult", { offerId: offer.offerId, accepted: false, reason: res.reason });
+      return;
+    }
     emitGameState(game);
-    io.to(roomId).emit("tradeResult", {
-      offerId, accepted: true,
+    io.to(game.roomId).emit("tradeResult", {
+      offerId: offer.offerId, accepted: true,
       from: offer.from, to: offer.to, give: offer.give, get: offer.get, giveTroops: offer.giveTroops, getTroops: offer.getTroops
     });
+  }
+
+  socket.on("tradeOffer", (payload) => {
+    const raw = payload && typeof payload === "object" ? payload : {};
+    const { roomId, offerId, from, to, give, get, giveTroops, getTroops } = raw;
+    const game = rooms[roomId];
+    if (!game || game.phase !== "play" || !offerId || from !== socket.id) return;
+    if (typeof offerId !== "string" || offerId.length > 100) return;
+    if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
+    if (game.rules && game.rules.noTrading) {
+      socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
+      return;
+    }
+    if (game.tradeOffers[offerId]) return;   // duplicate id: ignore
+    const toCount = (n) => Math.min(MAX_TROOPS, Math.max(0, Math.floor(Number(n) || 0)));
+    // Planned modes: one trade offer per player per round.
+    if (game.planned) {
+      if (game.planned.roundTradeOffers[from]) {
+        socket.emit("tradeResult", { offerId, accepted: false, reason: "One trade offer per round — you already sent yours this round." });
+        return;
+      }
+      game.planned.roundTradeOffers[from] = offerId;
+    }
+    const offer = {
+      offerId, from, to, give: toIdList(give, game), get: toIdList(get, game),
+      giveTroops: toCount(giveTroops), getTroops: toCount(getTroops), ts: Date.now(), timer: null, botTimer: null
+    };
+    game.tradeOffers[offerId] = offer;
+    // drop stale offers so the table can't grow forever
+    for (const id in game.tradeOffers) {
+      if (game.tradeOffers[id] !== offer && Date.now() - game.tradeOffers[id].ts > TRADE_TTL_MS * 2) {
+        dropTradeOffer(game, game.tradeOffers[id]);
+      }
+    }
+    // Invalid at creation: never forward it to the receiver.
+    const earlyErr = tradeValidationError(game, offer);
+    if (earlyErr) {
+      dropTradeOffer(game, offer);
+      emitTradeUpdate(offer, "invalid", earlyErr);
+      return;
+    }
+    // Server-side expiry: both cards close even if neither client is watching.
+    offer.timer = setTimeout(() => {
+      if (game.tradeOffers[offerId] !== offer || rooms[game.roomId] !== game) return;
+      dropTradeOffer(game, offer);
+      emitTradeUpdate(offer, "expired", "No reply before the offer expired.");
+    }, TRADE_TTL_MS);
+
+    const receiver = game.players[to];
+    if (receiver.isBot) {
+      // Bots decide on the server after a short "thinking" pause; the offering
+      // client no longer simulates the bot or answers on its behalf.
+      offer.botTimer = setTimeout(() => {
+        if (game.tradeOffers[offerId] !== offer || rooms[game.roomId] !== game || game.phase !== "play") return;
+        dropTradeOffer(game, offer);
+        if (botTradeDecision(game, offer)) finishAcceptedTrade(game, offer);
+        else emitTradeUpdate(offer, "declined", receiver.name + " declined the offer.");
+      }, 1500 + Math.random() * 1800);
+      return;
+    }
+    io.to(offer.to).emit("tradeOffer", {
+      offerId, from, to, give: offer.give, get: offer.get,
+      giveTroops: offer.giveTroops, getTroops: offer.getTroops, ts: offer.ts
+    });
+  });
+
+  socket.on("tradeCancel", (payload) => {
+    const { roomId, offerId } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !offerId) return;
+    const offer = game.tradeOffers[offerId];
+    if (!offer || offer.from !== socket.id) return;   // only the offerer may withdraw it
+    dropTradeOffer(game, offer);
+    emitTradeUpdate(offer, "cancelled", null);
+  });
+
+  socket.on("tradeResponse", (payload) => {
+    const { roomId, offerId, accept } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || game.phase !== "play") return;
+    if (game.rules && game.rules.noTrading) {
+      if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "Trading is not allowed in Shadow War." });
+      return;
+    }
+    const offer = game.tradeOffers[offerId];
+    if (!offer) {
+      if (accept) socket.emit("tradeResult", { offerId, accepted: false, reason: "The offer is no longer available." });
+      return;
+    }
+    // Only the receiving human may answer. Bots are answered by the server's
+    // own timer/decision (botTradeDecision), never by another client.
+    if (socket.id !== offer.to || !game.players[offer.to] || game.players[offer.to].isBot) return;
+    dropTradeOffer(game, offer);
+    if (!accept) {
+      emitTradeUpdate(offer, "declined", null);
+      return;
+    }
+    finishAcceptedTrade(game, offer);
   });
 
   // ---- Chat relay (server-side, filtered per audience; Firebase "chats/" is no longer used) ----
@@ -2653,19 +2976,16 @@ io.on("connection", (socket) => {
       const game = rooms[roomId];
       if (game.players[socket.id]) {
         // release their territories to neutral instead of ending the game
-        for (const tId in game.owners) {
-          if (game.owners[tId] === socket.id) game.owners[tId] = null;
-        }
-        if (game.players[socket.id]) game.players[socket.id].alive = false;
+        releasePlayerFromBoard(game, socket.id);
         if (game.phase === "rules") {
           game.rulesReady.add(socket.id);
           checkRulesReady(game);
-        } else if (game.planned) {
-          delete game.planned.orders[socket.id];
-          game.planned.locked.delete(socket.id);
-          if (game.capitals) delete game.capitals[socket.id];
-          const ended = plannedAfterDeparture(game);
-          if (!ended) emitGameState(game);
+        } else {
+          recordDepartureLoss(game, socket.id);
+          if (game.planned) {
+            const ended = plannedAfterDeparture(game);
+            if (!ended) emitGameState(game);
+          }
         }
       }
     }
@@ -2673,7 +2993,26 @@ io.on("connection", (socket) => {
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
+// Safe status endpoint (no secrets): lets deploys confirm whether the Firebase
+// Admin credentials were accepted, so server-written results are actually live.
+app.get("/health", (req, res) => res.json({
+  ok: true,
+  version: 8,
+  firebaseAdmin: !!firebaseState.admin,
+  firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
+}));
+
 app.get("/version", (req, res) => res.send("State Conquest server - v8 diplomacy: adds Diplomacy (60 s rounds, 2 orders, 3+ sides, optional 3-round peace pacts with breach penalties, win by controlling half the world, server-relayed chat) on top of v7 shadow (Shadow War: 40 s rounds, fog of war, spies, secret capitals, no trading), v6 mastermind (planned orders, capitals + key cities), v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
+if (require.main === module || !module.parent) {
+  server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
+}
+
+// Exported for the local test harnesses (the HTTP server only listens when this
+// file is run directly, so tests can inject a fake Firebase Admin / database).
+module.exports = {
+  server, io, rooms, firebaseState, verifyFirebaseToken, recordGameResults,
+  initGameStats, setOwner, countStatesOf, tradeValidationError, botTradeDecision,
+  releasePlayerFromBoard, createGame, serializeState
+};

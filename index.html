@@ -1410,10 +1410,27 @@ document.getElementById("forgotLink").onclick = async (ev) => {
 };
 document.getElementById("signOutBtn").onclick = () => { if (auth) auth.signOut(); };
 
+// Send the Firebase ID token to the game server (on login and every reconnect).
+// The server verifies it with Firebase Admin before it will write any results
+// for this player; with no signed-in user the socket has no identity.
+function sendSocketAuth() {
+  if (!socket) return;
+  if (auth && auth.currentUser) {
+    auth.currentUser.getIdToken()
+      .then((token) => socket.emit("auth", { idToken: token }))
+      .catch(() => socket.emit("auth", { idToken: null }));
+  } else {
+    socket.emit("auth", { idToken: null });
+  }
+}
+let profileRef = null;
+if (socket) socket.on("connect", () => sendSocketAuth());
 if (auth) {
   auth.onAuthStateChanged(async (user) => {
     if (!user) {
-      currentProfile = null; session = null;
+      currentProfile = null;
+      if (profileRef) { profileRef.off(); profileRef = null; }
+      sendSocketAuth();
       menu.style.display = "none"; authScreen.style.display = "flex";
       authPass.value = ""; authError.style.color = "";
       return;
@@ -1423,39 +1440,39 @@ if (auth) {
     const name = String(pendingName || (prof && prof.displayName) || user.displayName || (user.email || "Player").split("@")[0]).slice(0, 20);
     pendingName = "";
     currentProfile = Object.assign({ wins: 0, gamesPlayed: 0 }, prof || {}, { playerId: user.uid, displayName: name });
-    if (db) { try { await db.ref("users/" + user.uid).update({ displayName: name, wins: currentProfile.wins || 0, gamesPlayed: currentProfile.gamesPlayed || 0 }); } catch (e) {} }
+    // The only client-side write allowed by the database rules: this user's own display name.
+    if (db) { try { await db.ref("users/" + user.uid + "/displayName").set(name); } catch (e) {} }
     showMenuWithProfile();
+    // Stats and history are written by the server (Firebase Admin); read our own
+    // profile live so wins/games update as soon as a match is recorded.
+    if (db) {
+      if (profileRef) profileRef.off();
+      profileRef = db.ref("users/" + user.uid);
+      profileRef.on("value", (snap) => {
+        if (!currentProfile || currentProfile.playerId !== user.uid) return;
+        const d = snap.val() || {};
+        currentProfile = Object.assign({ wins: 0, gamesPlayed: 0 }, d, { playerId: user.uid, displayName: d.displayName || currentProfile.displayName });
+        profileName.textContent = "👤 " + currentProfile.displayName;
+        profileStats.textContent = `${Number(currentProfile.wins) || 0} wins / ${Number(currentProfile.gamesPlayed) || 0} games`;
+      }, () => {});
+    }
+    sendSocketAuth();
   });
 } else {
   authScreen.style.display = "flex";
   authError.textContent = "Sign-in could not load. Check your internet and reload.";
 }
 
-// ---- History of every game: results, countries taken, how long it lasted ----
-let session = null;
-function newSession() { return { t0: Date.now(), captures: 0, conquered: 0, claimed: 0, peak: 0, list: [], recorded: false }; }
-function trackHistory(prev, cur) {   // called on every game update: which countries did I just take?
-  if (!session || !prev || !cur || !myId || !prev.owners || !cur.owners || !cur.countries) return;
-  let mine = 0;
-  for (let id = 0; id < cur.countries.length; id++) {
-    if (cur.owners[id] !== myId) continue;
-    mine++;
-    if (prev.owners[id] === myId) continue;
-    const po = prev.owners[id];
-    session.captures++; if (po) session.conquered++; else session.claimed++;
-    if (session.list.length < 60) session.list.push({ n: cur.countries[id].name, f: po && prev.players && prev.players[po] ? String(prev.players[po].name || prev.players[po].displayName || "") : "" });
-  }
-  session.peak = Math.max(session.peak, mine);
-}
+// ---- History of every game: server-written results, countries taken, duration ----
 (function () {
   const scr = document.getElementById("historyScreen"), list = document.getElementById("histList"), tot = document.getElementById("histTotals");
   const box = (label, val) => { const d = document.createElement("div"); d.style.cssText = "background:rgba(255,255,255,.06);border:1px solid rgba(242,201,107,.3);border-radius:10px;padding:10px;text-align:center"; const a = document.createElement("div"); a.style.cssText = "font-size:22px;font-weight:700;color:#f2c96b"; a.textContent = val; const b = document.createElement("div"); b.style.cssText = "font-size:11px;letter-spacing:1px;text-transform:uppercase;opacity:.8"; b.textContent = label; d.append(a, b); return d; };
   let ref = null, rows = [], shown = 50;
   const open = new Set();   // games whose details are expanded (kept open when the list updates live)
   function render() {
-    const g = rows.length, w = rows.filter((r) => r.result === "win").length;
+    const g = rows.length, w = rows.filter((r) => r.result === "win").length, d = rows.filter((r) => r.result === "draw").length;
     const sum = (k) => rows.reduce((n, r) => n + (r[k] || 0), 0);
-    tot.replaceChildren(box("Games", g), box("Wins", w), box("Win rate", g ? Math.round(w * 100 / g) + "%" : "–"), box("Countries taken", sum("captures")), box("Taken from players", sum("conquered")), box("Losses", g - w));
+    tot.replaceChildren(box("Games", g), box("Wins", w), box("Win rate", g ? Math.round(w * 100 / g) + "%" : "–"), box("Countries taken", sum("captures")), box("Taken from players", sum("conquered")), box("Draws", d), box("Losses", Math.max(0, g - w - d)));
     list.replaceChildren();
     if (!g) { list.textContent = "No games yet. Play one and it will appear here."; return; }
     rows.slice(0, shown).forEach((r) => {
@@ -1464,7 +1481,8 @@ function trackHistory(prev, cur) {   // called on every game update: which count
       const mins = Math.max(1, Math.round((r.seconds || 0) / 60));
       const modeBit = r.gameMode && GAME_MODE_INFO[r.gameMode] ? " · " + modeName(r.gameMode) : "";
       const mapName = r.map && MAPS[r.map] ? MAPS[r.map].name : (r.map || "");
-      const a = document.createElement("span"); a.textContent = (r.result === "win" ? "🏆 Win" : "💀 Loss") + " · " + (r.mode || "Game") + modeBit + (mapName ? " · " + mapName : "") + (r.countries ? " · " + r.countries + " countries" : "");
+      const resultLabel = r.result === "win" ? "🏆 Win" : (r.result === "draw" ? "🤝 Draw" : "💀 Loss");
+      const a = document.createElement("span"); a.textContent = resultLabel + " · " + (r.mode || "Game") + modeBit + (mapName ? " · " + mapName : "") + (r.countries ? " · " + r.countries + " countries" : "");
       const b = document.createElement("span"); b.textContent = (r.captures || 0) + " taken";
       top.append(a, b);
       const sub = document.createElement("div"); sub.style.cssText = "font-size:12px;opacity:.75;margin-top:2px";
@@ -1491,33 +1509,9 @@ function trackHistory(prev, cur) {   // called on every game update: which count
   };
 })();
 
-async function recordGameResult(didWin) {
-  if (!currentProfile || !db) return;
-  const s = session; if (s) { if (s.recorded) return; s.recorded = true; }
-  try {
-    const ref = db.ref("users/" + currentProfile.playerId);
-    const snap = await ref.get();
-    const data = snap.exists() ? snap.val() : { displayName: currentProfile.displayName, wins: 0, gamesPlayed: 0 };
-    data.gamesPlayed = (data.gamesPlayed || 0) + 1;
-    if (didWin) data.wins = (data.wins || 0) + 1;
-    data.captures = (data.captures || 0) + (s ? s.captures : 0);
-    data.conquered = (data.conquered || 0) + (s ? s.conquered : 0);
-    await ref.update({ displayName: data.displayName, gamesPlayed: data.gamesPlayed, wins: data.wins, captures: data.captures, conquered: data.conquered });
-    // Append-only: push() makes a new entry each game and nothing here deletes old ones.
-    await ref.child("history").push({
-      result: didWin ? "win" : "loss", timestamp: Date.now(),
-      map: (state && state.settings && state.settings.map) || selectedMap,
-      mode: isSoloGame ? "Solo" : (state && state.mode === "teams" ? "Team" : "Online"),
-      gameMode: (state && state.gameMode) || selectedGameMode || "rapid",
-      countries: (state && (state.countryCount || (state.settings && state.settings.countries))) || selectedCountryCount,
-      players: state && state.players ? Object.keys(state.players).length : 0,
-      seconds: s ? Math.round((Date.now() - s.t0) / 1000) : 0,
-      captures: s ? s.captures : 0, conquered: s ? s.conquered : 0, claimed: s ? s.claimed : 0, peak: s ? s.peak : 0,
-      captured: s ? s.list : []
-    });
-    currentProfile = Object.assign({}, currentProfile, data);
-  } catch (err) { /* history is best-effort - never block the game */ }
-}
+// Results, stats and history are written only by the game server (Firebase Admin).
+// The browser never writes wins/gamesPlayed/history; the profile listener above
+// refreshes the menu totals when the server records a finished match.
 
 // ---- Setup / matchmaking screen navigation ----
 function showSetupFromMenu(ctx) {
@@ -2016,7 +2010,6 @@ socket.on("matchFound", (data) => {
   Object.keys(reloadAt).forEach((k) => delete reloadAt[k]);
   surrendered = false; spectating = false;
   gameStartAt = 0;
-  session = newSession();
   startFxLoop();
   if (isSoloGame) ChatUI.stop(); else ChatUI.start();
   if (window.__plannedOnMatch) window.__plannedOnMatch(data);
@@ -2037,7 +2030,6 @@ socket.on("rulesBegin", (payload) => {
   gamePhase = "play";
   hideRules();
   gameStartAt = (payload && payload.startedAt) || Date.now();
-  if (session) session.t0 = Date.now();
   if (window.__plannedOnBegin) window.__plannedOnBegin(payload);
 });
 
@@ -2054,8 +2046,7 @@ socket.on("gameState", (newState) => {
   state = newState;
   syncShadowChrome(state);
   if (surrendered && spectating) releaseMyStates(state);   // your states stay free after surrendering
-  if (window.TradeSync) TradeSync.apply(state);   // overlay accepted trades on server ownership
-  trackHistory(prev, state);
+  if (window.TradeSync) TradeSync.apply(state);   // keep raw server ownership for trade animations
   detectCaptures(prev, state);
   if (window.__plannedOnState) window.__plannedOnState(newState);
   draw();
@@ -2108,10 +2099,8 @@ socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
       ? (teamMode ? "🏆 Your team conquered the map!" : "🏆 You conquered the map!")
       : (teamMode ? `Team ${winnerNames} won the game.` : `${winnerNames} won the game.`);
   }
-  if (surrendered) return;   // spectator: loss already recorded when surrendering
-  recordGameResult(didWin).then(() => {
-    if (currentProfile) profileStats.textContent = `${currentProfile.wins} wins / ${currentProfile.gamesPlayed} games`;
-  });
+  if (surrendered) return;   // spectator: loss was recorded by the server on surrender
+  // The server writes the finished-match history/stats; the profile listener updates the menu.
 });
 } // end if (socket)
 
@@ -4045,9 +4034,7 @@ function releaseMyStates(st) {
       if (!spectate) socket.emit("leaveGame", { roomId });
     }
     SFX.lose();
-    recordGameResult(false).then(() => {
-      if (currentProfile) profileStats.textContent = `${currentProfile.wins} wins / ${currentProfile.gamesPlayed} games`;
-    });
+    // The server records this as a loss (and frees your states) the moment it receives "surrender".
     if (spectate) {
       // stay in the room: keep receiving gameState so the map keeps updating
       turnInfo.textContent = "👁 Spectating - you surrendered. The match continues without you.";
@@ -4071,7 +4058,7 @@ function releaseMyStates(st) {
 <script>
 // ================= TRADING v2 (multi-state swaps, non-blocking popups, live ownership swap) =================
 (function () {
-  const TTL = 20000;
+  const TTL = 25000;   // matches the server's trade expiry (TRADE_TTL_MS)
   const st = document.createElement("style");
   st.textContent = `
   #tradeBtn { position:fixed; right:12px; bottom:58px; z-index:40; width:auto; padding:9px 14px; font-size:11px; letter-spacing:1px; display:none;
@@ -4145,8 +4132,7 @@ function releaseMyStates(st) {
   const side = (ids, n) => { const parts = ids.map(cname); if (n) parts.push("🪖 " + n + " troops"); return parts.join(", ") || "nothing"; };
   const summ = (o) => side(o.give, o.giveTroops) + " ⇄ " + side(o.get, o.getTroops);
   const chip = (id, color, on) => `<button type="button" class="tchip${on ? " on" : ""}" data-id="${id}" style="--c:${color}"><span>${cname(id)}</span><i>${troops(id)}</i></button>`;
-  const fbOk = () => typeof db !== "undefined" && db && roomId;
-  const canTrade = () => !!roomId && (fbOk() || isSoloGame);   // solo games trade locally, no database needed
+  const canTrade = () => !!roomId && !!socket;   // every trade (solo vs bots too) goes through the game server
 
   function note(msg, kind) {
     const n = el(`<div class="tnote ${kind || ""}">${msg}</div>`); stack.appendChild(n);
@@ -4155,7 +4141,7 @@ function releaseMyStates(st) {
   }
 
   // ---------- shared ledger: accepted trades are applied on top of the server's ownership on EVERY client ----------
-  let ledger = [], rawOwners = null, tradeFx = [], prevGive = new Set(), prevGet = new Set();
+  let ledger = [], rawOwners = null, tradeFx = [], prevGive = new Set(), prevGet = new Set(), tRoom = null;
   const buildSwaps = (o) => [
     ...o.give.map((id) => ({ id, from: o.from, to: o.to })),
     ...o.get.map((id) => ({ id, from: o.to, to: o.from }))
@@ -4250,15 +4236,7 @@ function releaseMyStates(st) {
   }
   const _draw = draw; draw = function () { _draw(); ctx.save(); ctx.translate(V.x, V.y); ctx.scale(V.k, V.k); drawTradeFx(); drawPreview(); ctx.restore(); };
 
-  // ---------- trade status (atomic, so double-clicks / races can't apply a trade twice) ----------
-  function setStatus(o, status, reason) {
-    if (!fbOk()) { if (isSoloGame) onOffer({ ...o, status, reason }, false); return; }   // solo: settle locally
-    db.ref("trades/" + roomId + "/" + o.offerId).transaction((cur) => {
-      if (cur === null) return cur;                       // not cached yet: Firebase retries with the real value
-      if (cur.status !== "pending") return;               // already settled -> abort
-      cur.status = status; if (status === "accepted") cur.at = Date.now(); if (reason) cur.reason = reason; return cur;
-    });
-  }
+  // ---------- client-side pre-check (the server re-validates every accept) ----------
   function validate(o) {
     if (o.give.some((i) => state.owners[i] !== o.from) || o.get.some((i) => state.owners[i] !== o.to)) return "The states changed hands - offer no longer valid.";
     const a = ownedBy(o.from).length - o.give.length + o.get.length, b = ownedBy(o.to).length - o.get.length + o.give.length;
@@ -4282,37 +4260,42 @@ function releaseMyStates(st) {
       <div class="tl">You give</div><div class="tchips">${want}</div>
       <div class="tip">Each side's troops move to the state they receive.</div>
       <div class="row"><button class="tno">Decline</button><button class="tyes">Accept</button></div><div class="bar"></div></div>`);
-    c.querySelector(".tno").onclick = () => { dead.add(o.offerId); setStatus(o, "declined"); closeCard(o.offerId); };
+    c.querySelector(".tno").onclick = () => {
+      dead.add(o.offerId); closeCard(o.offerId);
+      if (socket && roomId) socket.emit("tradeResponse", { roomId, offerId: o.offerId, accept: false });
+    };
     c.querySelector(".tyes").onclick = () => {
       c.querySelectorAll("button").forEach((b) => (b.disabled = true));   // no double clicks
       closeCard(o.offerId);
       if (dead.has(o.offerId)) { note("That offer was already withdrawn.", ""); return; }
       const err = validate(o);
-      if (err) { note("⚠️ " + err, "no"); setStatus(o, "invalid", err); return; }
-      const send = () => { if (!dead.has(o.offerId) && socket && roomId) socket.emit("tradeResponse", { roomId, offerId: o.offerId, accept: true }); else note("That offer was already withdrawn.", ""); };
-      if (fbOk() && !isSoloGame) {   // double-check the sender didn't cancel while this popup was open
-        db.ref("trades/" + roomId + "/" + o.offerId).once("value").then((snap) => {
-          const v = snap.val();
-          if (v && v.status && v.status !== "pending") { dead.add(o.offerId); note("That offer was already withdrawn.", ""); } else send();
-        }).catch(send);
-      } else send();
+      if (err) {
+        dead.add(o.offerId); note("⚠️ " + err, "no");
+        if (socket && roomId) socket.emit("tradeResponse", { roomId, offerId: o.offerId, accept: false });
+        return;
+      }
+      if (socket && roomId) socket.emit("tradeResponse", { roomId, offerId: o.offerId, accept: true });
+      else note("Connection lost - the offer could not be accepted.", "no");
     };
     cards[o.offerId] = c; stack.insertBefore(c, stack.firstChild); SFX.select();
-    setTimeout(() => closeCard(o.offerId), TTL);
+    setTimeout(() => { dead.add(o.offerId); closeCard(o.offerId); }, TTL + 1000);
   }
   function showOutgoing(o) {
     const c = el(`<div class="tcard"><div class="th">⏳ Waiting for <b style="color:${pcolor(o.to)}">${pname(o.to)}</b>…</div>
       <div class="tip">${summ(o)}</div><div class="row"><button class="tno">Cancel offer</button></div><div class="bar"></div></div>`);
     c.querySelector(".tno").onclick = (ev) => {
       ev.target.disabled = true;                       // one click only
-      dead.add(o.offerId);                             // blocks late accepts + the bot's delayed answer
+      dead.add(o.offerId);                             // blocks late accepts / duplicate answers
       clearOutgoing(o.offerId);                        // close the card right now - never depends on the network
-      if (socket && roomId) socket.emit("tradeCancel", { roomId, offerId: o.offerId });   // lets the server drop it too
-      setStatus(o, "cancelled");
+      if (socket && roomId) socket.emit("tradeCancel", { roomId, offerId: o.offerId });   // the server withdraws the offer
       note("Trade offer cancelled.", "");
     };
     stack.insertBefore(c, stack.firstChild);
-    const t = setTimeout(() => { dead.add(o.offerId); clearOutgoing(o.offerId); setStatus(o, "expired"); }, TTL + 800);
+    // The server sends "expired" at the deadline; this local timer is only a fallback.
+    const t = setTimeout(() => {
+      if (!outgoing || outgoing.offerId !== o.offerId) return;
+      dead.add(o.offerId); clearOutgoing(o.offerId); note("⌛ Offer expired.", "");
+    }, TTL + 4000);
     outgoing = { offerId: o.offerId, card: c, timer: t };
   }
   function clearOutgoing(offerId) {
@@ -4352,7 +4335,7 @@ function releaseMyStates(st) {
     if (panel.style.display === "block") { closePanel(); return; }
     if (state.planned && state.planned.shadow) { note("Trading is not allowed in Shadow War.", "info"); return; }
     if (outgoing) { note("You already have an offer waiting for a reply.", "info"); return; }
-    if (!canTrade()) { note("Trading needs the online database connection.", "no"); return; }
+    if (!canTrade()) { note("Trading needs the game server connection.", "no"); return; }
     const others = partners();
     if (!others.length) { note("No one to trade with right now.", "info"); return; }
     if (!ownedBy(myId).length) { note("You have no states to trade.", "info"); return; }
@@ -4383,63 +4366,47 @@ function releaseMyStates(st) {
   }
 
   // ---------- sending ----------
-  const botValue = (ids) => ids.reduce((s, i) => s + 10 + troops(i), 0);
+  // The server stores the offer, delivers it to a human receiver, or decides on
+  // behalf of a bot after a short pause. Nothing is written to Firebase here.
   function sendOffer(to, give, get, giveTroops = 0, getTroops = 0) {
-    const offerId = myId + "_" + Date.now(), data = { offerId, from: myId, to, give, get, giveTroops, getTroops, status: "pending", ts: Date.now() };
-    if (fbOk() && !isSoloGame) db.ref("trades/" + roomId + "/" + offerId).set(data).catch(() => note("Trade blocked - add the \"trades\" Firebase rule.", "no"));
-    if (socket && roomId) socket.emit("tradeOffer", { roomId, offerId, from: myId, to, give, get, giveTroops, getTroops });   // for servers that handle trades natively
+    if (!socket || !roomId) { note("Connection lost - the offer was not sent.", "no"); return; }
+    const offerId = myId + "_" + Date.now(), data = { offerId, from: myId, to, give, get, giveTroops, getTroops, ts: Date.now() };
     const o = norm(data); showOutgoing(o);
-    if (state.players[to] && state.players[to].isBot) setTimeout(() => {   // bots can't click - the offering client answers for them
-      if (dead.has(o.offerId) || !outgoing || outgoing.offerId !== o.offerId) return;   // cancelled / expired meanwhile
-      const need = { easy: 0.7, normal: 0.9, hard: 1.15 }[botDifficulty] || 0.9;
-      const offered = botValue(o.give) + o.giveTroops, asked = botValue(o.get) + o.getTroops;
-      const ok = !validate(o) && (!(o.get.length || o.getTroops) || offered >= asked * need) && ((o.give.length || o.giveTroops) || !(o.get.length || o.getTroops));
-      if (ok) { if (socket && roomId) socket.emit("tradeResponse", { roomId, offerId: o.offerId, accept: true }); }
-      else setStatus(o, "declined");
-    }, 1500 + Math.random() * 1800);
+    socket.emit("tradeOffer", { roomId, offerId, from: myId, to, give, get, giveTroops, getTroops });
   }
 
-  // ---------- receiving / status changes ----------
-  const handled = {}; let tRef = null, tReady = false, tRoom = null;
-  function onOffer(raw, initial) {
-    if (!raw || !raw.offerId) return; const o = norm(raw), key = o.offerId + ":" + o.status;
-    if (handled[key]) return; handled[key] = 1;
-    if (o.status === "pending") { if (!initial && o.to === myId && !dead.has(o.offerId)) showIncoming(o); return; }
-    if (o.status === "accepted") return;
-    dead.add(o.offerId);   // accepted trades are now confirmed by the server ("tradeResult")
-    closeCard(o.offerId); clearOutgoing(o.offerId);
-    if (initial) return;
-    const mineOut = o.from === myId, mineIn = o.to === myId;
-    if (o.status === "declined" && mineOut) note(`❌ <b>${pname(o.to)}</b> declined your trade.`, "no");
-    else if (o.status === "expired" && mineOut) note(`⌛ ${pname(o.to)} didn't reply - offer expired.`, "");
-    else if (o.status === "cancelled" && mineIn) note(`${pname(o.from)} withdrew their offer.`, "");
-    else if (o.status === "invalid" && mineOut) note(`⚠️ Trade failed: ${esc(o.reason || "no longer valid")}`, "no");
-  }
+  // ---------- receiving / status changes (everything comes from the game server) ----------
   function reset() {
-    if (tRef) { tRef.off(); tRef = null; }
-    dead.clear(); tReady = false; ledger = []; tradeFx = []; Object.keys(handled).forEach((k) => delete handled[k]);
+    dead.clear(); ledger = []; tradeFx = [];
     Object.keys(cards).forEach((id) => { cards[id].remove(); delete cards[id]; });
     if (outgoing) { clearTimeout(outgoing.timer); outgoing.card.remove(); outgoing = null; }
     stack.querySelectorAll(".tnote").forEach((n) => n.remove()); closePanel();
     rawOwners = state && state.owners ? Object.assign({}, state.owners) : null;
   }
-  function attach() {
-    reset();
-    if (!fbOk() || isSoloGame) return;
-    tRef = db.ref("trades/" + roomId);
-    tRef.on("child_added", (s) => onOffer(s.val(), !tReady));
-    tRef.on("child_changed", (s) => onOffer(s.val(), false));
-    setTimeout(() => { tReady = true; refresh(false); }, 1500);
-  }
+  function attach() { reset(); }
   btn.onclick = openPanel;
+  if (socket) socket.on("tradeOffer", (raw) => {
+    if (!raw || !raw.offerId) return;
+    const o = norm(raw);
+    if (o.to !== myId || dead.has(o.offerId)) return;
+    showIncoming(o);
+  });
+  if (socket) socket.on("tradeUpdate", (u) => {
+    if (!u || !u.offerId) return;
+    dead.add(u.offerId); closeCard(u.offerId); clearOutgoing(u.offerId);
+    const mineOut = u.from === myId, mineIn = u.to === myId;
+    if (u.status === "declined" && mineOut) note(`❌ <b>${pname(u.to)}</b> declined your trade.`, "no");
+    else if (u.status === "expired" && mineOut) note(`⌛ ${pname(u.to)} didn't reply - offer expired.`, "");
+    else if (u.status === "cancelled" && mineIn) note(`${pname(u.from)} withdrew their offer.`, "");
+    else if (u.status === "invalid" && mineOut) note(`⚠️ Trade failed: ${esc(u.reason || "no longer valid")}`, "no");
+  });
   if (socket) socket.on("tradeResult", (r) => {
     if (!r) return;
+    dead.add(r.offerId || "");
     closeCard(r.offerId); clearOutgoing(r.offerId);
     if (!r.accepted) { if (r.reason) note("⚠️ " + esc(r.reason), "no"); return; }
-    // Server already swapped ownership (and sent the new gameState). Mark Firebase, animate and notify.
+    // Server already swapped ownership (and sent the new gameState). Animate and notify.
     const o = norm({ offerId: r.offerId, from: r.from, to: r.to, give: r.give, get: r.get, giveTroops: r.giveTroops, getTroops: r.getTroops });
-    if (fbOk()) db.ref("trades/" + roomId + "/" + o.offerId).transaction((cur) => { if (cur && cur.status === "pending") { cur.status = "accepted"; return cur; } });
-    handled[o.offerId + ":accepted"] = 1;
     addTradeFx(o);
     if (o.from === myId) note(`✅ <b>${pname(o.to)}</b> accepted your trade<br>${summ(o)}`, "ok");
     else if (o.to === myId) note(`🤝 Trade completed with <b>${pname(o.from)}</b><br>${summ(o)}`, "ok");
