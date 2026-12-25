@@ -2239,13 +2239,14 @@ function applyArrival(game, move) {
   }
 
   if (wasReinforce) {
-    game.troops[toId] = Math.min(MAX_TROOPS, game.troops[toId] + sendAmount);
+    game.troops[toId] = Math.min(MAX_TROOPS, (game.troops[toId] || 0) + sendAmount);
   } else {
-    if (sendAmount > game.troops[toId]) {
+    const D = game.troops[toId] || 0;
+     if (sendAmount > D) {
       setOwner(game, toId, attackerOwner);
-      game.troops[toId] = sendAmount - game.troops[toId];
+      game.troops[toId] = sendAmount - D;
     } else {
-      game.troops[toId] -= sendAmount;
+      game.troops[toId] = Math.max(0, D - sendAmount);
     }
   }
 
@@ -2274,7 +2275,7 @@ function startGameLoop(game) {
       // growth phase
       for (const tId in game.troops) {
         if (game.owners[tId]) {
-          game.troops[tId] = Math.min(MAX_TROOPS, game.troops[tId] + GROWTH_PER_TICK);
+          game.troops[tId] = Math.min(MAX_TROOPS, (game.troops[tId] || 0) + GROWTH_PER_TICK);
         }
       }
 
