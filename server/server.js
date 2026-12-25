@@ -45,7 +45,6 @@ const GROWTH_PER_TICK = 1;      // troops gained per tick per territory
 const MAX_TROOPS = 999;
 const MAX_PLAYERS = 6;          // room capacity
 const QUICK_MATCH_WAIT_MS = Number(process.env.QUICK_MATCH_WAIT_MS) > 0 ? Number(process.env.QUICK_MATCH_WAIT_MS) : 30000;   // after this long waiting, offer "keep waiting" or "add bots" (never auto-add bots)
-const RULES_WAIT_MS = Number(process.env.RULES_WAIT_MS) > 0 ? Number(process.env.RULES_WAIT_MS) : 20000;         // max time players may read the rules screen before round 1 starts
 const MASTERMIND_ROUND_MS = Number(process.env.MASTERMIND_ROUND_MS) > 0 ? Number(process.env.MASTERMIND_ROUND_MS) : 30000;   // planned-order round length (Mastermind: 30 s)
 const SHADOW_ROUND_MS = Number(process.env.SHADOW_ROUND_MS) > 0 ? Number(process.env.SHADOW_ROUND_MS) : 40000;
 const DIPLOMACY_ROUND_MS = Number(process.env.DIPLOMACY_ROUND_MS) > 0 ? Number(process.env.DIPLOMACY_ROUND_MS) : 60000;   // Diplomacy round length (60 s)
@@ -188,6 +187,61 @@ COUNTRY_COUNTS.forEach((count) => { COUNTRY_SETS[count] = buildCountrySet(count)
 // Kept for any code that still refers to the full map.
 const COUNTRIES = COUNTRY_SETS[36].countries;
 const BORDERS = COUNTRY_SETS[36].borders;
+
+// ---- Shared map geometry (v9) ------------------------------------------------
+// The Voronoi diagram is built ONCE in a fixed 0-100 coordinate space (the same
+// space as the country x/y percentages), never in screen pixels, so the server
+// and the browser derive identical cells. For round modes two countries are
+// neighbours when their cells share any border point - a full edge OR a single
+// corner - and the old hand-written borders are kept on top of that (they carry
+// the sea links for islands). Rapid keeps using the old adjacency untouched.
+const VORONOI_BOUNDS = [0, 0, 100, 100];
+let Delaunay = null;
+let geometryError = null;
+function voronoiCellPolygons(countries) {
+  const d = Delaunay.from(countries.map((c) => [c.x, c.y]));
+  const v = d.voronoi(VORONOI_BOUNDS);
+  return countries.map((_, i) => v.cellPolygon(i));
+}
+// Two cells touch when their clipped polygons share at least one vertex: a
+// shared edge contributes two shared vertices, a shared corner contributes one.
+function touchingFromPolygons(polys) {
+  const key = (p) => p[0].toFixed(4) + "," + p[1].toFixed(4);
+  const sets = polys.map((poly) => new Set((poly || []).map(key)));
+  const out = {};
+  for (let i = 0; i < polys.length; i++) out[i] = [];
+  for (let i = 0; i < polys.length; i++) {
+    for (let j = i + 1; j < polys.length; j++) {
+      let touch = false;
+      for (const k of sets[i]) if (sets[j].has(k)) { touch = true; break; }
+      if (touch) { out[i].push(j); out[j].push(i); }
+    }
+  }
+  return out;
+}
+function mergeAdjacency(base, extra) {
+  const out = {};
+  for (const k of Object.keys(base)) out[k] = base[k].slice();
+  for (const k of Object.keys(extra)) for (const n of extra[k]) if (!out[k].includes(n)) out[k].push(n);
+  for (const k of Object.keys(out)) out[k].sort((a, b) => a - b);
+  return out;
+}
+// d3-delaunay@6 is ESM-only while this server is CommonJS, hence import().
+const geometryReady = (async () => {
+  try {
+    const mod = await import("d3-delaunay");
+    Delaunay = mod.Delaunay;
+  } catch (e) {
+    geometryError = e;
+    console.error("d3-delaunay could not be loaded; round modes fall back to the hand-written borders:", e && e.message);
+    return;
+  }
+  for (const count of COUNTRY_COUNTS) {
+    const set = COUNTRY_SETS[count];
+    set.touching = touchingFromPolygons(voronoiCellPolygons(set.countries));
+    set.roundAdjacency = mergeAdjacency(set.adjacency, set.touching);
+  }
+})();
 
 // ---- Settings validation (server-authoritative: never trust the browser) ----
 function validTotalsFor(format, teamSize) {
@@ -471,7 +525,9 @@ function createGame(roomId, humanSockets, settings, botCount) {
     settings: Object.assign({}, settings),
     solo: !!settings.solo,           // true only for Solo vs bots (mode label "Solo" in history)
     countries: set.countries,
-    adjacency: set.adjacency,
+    // Round modes: Voronoi-touching neighbours + old borders (sea links).
+    // Rapid: the original hand-written adjacency, exactly as before.
+    adjacency: (settings.gameMode !== "rapid" && set.roundAdjacency) ? set.roundAdjacency : set.adjacency,
     owners,
     troops,
     players,
@@ -663,7 +719,7 @@ const PLANNED_MODES = {
   diplomacy: {
     name: "Diplomacy",
     roundMs: DIPLOMACY_ROUND_MS,
-    maxOrders: 2,
+    maxOrders: 3,
     maxRounds: 25,
     protectionRounds: 3,            // rounds 1-3: no attacks on other players
     growNormal: 2, growCapital: 2, growCutOff: 2, troopCap: 30,
@@ -720,8 +776,11 @@ function initPlannedGame(game) {
     resolving: false,
     spiesLeft,                // playerId -> spy uses left this match (Shadow War)
     spied: {},                // sideKey -> { stateId: troopCount } revealed for this round only
-    preVisBySide: {}          // sideKey -> Set(state ids) visible to that side before the last resolution
+    preVisBySide: {},         // sideKey -> Set(state ids) visible to that side before the last resolution
+    capitalMoves: {},         // playerId -> true once they used their one manual capital move (Mastermind/Diplomacy)
+    leader: null              // player with the most states (then most troops) at this round's start; null on a tie
   };
+  game.planned.leader = computeLeader(game);
   // Diplomacy: peace pacts (private to the two sides; only breaches are public).
   // The mode supports them; the host's "Optional 3-round peace pacts" toggle
   // (settings.pacts === false) turns them off for the match.
@@ -730,7 +789,7 @@ function initPlannedGame(game) {
       pacts: [],              // { id, a, b, startRound, endRound } - in force from startRound through endRound
       proposals: [],          // { id, from, to, by, round } - expire when the round ends
       nextId: 1,
-      penalties: {}           // sideKey -> round at whose end that side gains no growth (the round after a breach)
+      penalties: {}           // sideKey -> LAST round in which that side gets no growth and no prizes (breach = R+2)
     };
   }
   if (!game.chat) game.chat = [];
@@ -871,9 +930,12 @@ function peaceViewFor(game, viewerId) {
   const proposals = sk ? peace.proposals.filter((pr) => (pr.from === sk || pr.to === sk)).map((pr) => ({
     id: pr.id, from: pr.from, to: pr.to, by: pr.by, round: pr.round, incoming: pr.to === sk
   })) : [];
+  const until = sk ? (peace.penalties[sk] || null) : null;
   return {
     enabled: true, round, mySide: sk, pactRounds: game.rules.pactRounds,
-    pacts, proposals, penaltyRound: sk ? (peace.penalties[sk] || null) : null
+    pacts, proposals,
+    penaltyRound: (until && until >= round) ? round : null,   // my side is penalised right now
+    penaltyUntil: (until && until >= round) ? until : null     // last penalised round (inclusive)
   };
 }
 // Round result as one viewer may see it: fog modes mask troop counts, and in
@@ -914,10 +976,15 @@ function plannedPublicView(game, viewerId) {
       keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
       protectionRounds: rules.protectionRounds,
       troopCap: rules.troopCap,
+      capitalMoves: Object.keys(p.capitalMoves || {}).filter((pid) => game.players[pid]),
+      leader: p.leader || null,
       lastResult: plannedResultFor(game, p.lastResult, viewerId)
     };
     if (rules.winShare) out.winStates = Math.ceil(Object.keys(game.owners).length * rules.winShare - 1e-9);
-    if (p.peace) out.peace = peaceViewFor(game, viewerId);
+    if (p.peace) {
+      out.peace = peaceViewFor(game, viewerId);
+      out.penalties = Object.assign({}, p.peace.penalties);   // public: sideKey -> last penalised round
+    }
     return out;
   }
   // ---- Shadow War (fog) view, tailored to one viewer ----
@@ -942,6 +1009,7 @@ function plannedPublicView(game, viewerId) {
     keyHold: {},
     protectionRounds: rules.protectionRounds,
     troopCap: rules.troopCap,
+    leader: p.leader || null,   // public: most states (then troops) at round start - never reveals the capital
     lastResult: shadowResultFor(game, p.lastResult, viewerId),
     shadow: true,
     fog: true,
@@ -1165,6 +1233,50 @@ function shadowChooseCapital(game, pid, stateId) {
   if (!Number.isInteger(id) || game.owners[id] !== pid) return { ok: false, message: "Your capital must be one of your own states." };
   game.capitals[pid] = id;
   return { ok: true, state: id };
+}
+
+// v9 prize leader: the player with the most states; ties are broken by total
+// troops; a tie on both means nobody is the leader this round. Only alive
+// players count, and only states they actually hold right now.
+function computeLeader(game) {
+  const states = {}, troops = {};
+  for (const idStr of Object.keys(game.owners)) {
+    const o = game.owners[idStr];
+    if (!o || !game.players[o] || !game.players[o].alive) continue;
+    states[o] = (states[o] || 0) + 1;
+    troops[o] = (troops[o] || 0) + (game.troops[idStr] || 0);
+  }
+  const pids = Object.keys(states);
+  if (!pids.length) return null;
+  pids.sort((a, b) => (states[b] - states[a]) || (troops[b] - troops[a]));
+  if (pids.length > 1 && states[pids[0]] === states[pids[1]] && troops[pids[0]] === troops[pids[1]]) return null;
+  return pids[0];
+}
+
+// Mastermind / Diplomacy: move your capital to any state you own, once per
+// match, during planning. It costs no order and takes effect immediately (so
+// it applies before combat). Losing the chosen state later, or an automatic
+// relocation, never refunds or consumes this move: only this function does.
+function moveCapital(game, pid, stateId) {
+  const p = game.planned, rules = game.rules;
+  if (!p || !rules || rules.hiddenCapital || rules.fog || !rules.name || (rules.name !== "Mastermind" && rules.name !== "Diplomacy")) {
+    return { ok: false, message: "The capital can only be moved in Mastermind and Diplomacy." };
+  }
+  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
+  const me = game.players[pid];
+  if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
+  if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is fixed for this round." };
+  if (p.capitalMoves && p.capitalMoves[pid]) return { ok: false, message: "You can only move your capital once per match." };
+  const id = Number(stateId);
+  if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.countries, id) || game.owners[id] !== pid) {
+    return { ok: false, message: "Your new capital must be one of your own states." };
+  }
+  if (game.capitals[pid] === id) return { ok: false, message: `${game.countries[id].name} is already your capital.` };
+  const from = game.capitals[pid];
+  game.capitals[pid] = id;
+  if (!p.capitalMoves) p.capitalMoves = {};
+  p.capitalMoves[pid] = true;
+  return { ok: true, state: id, from: from === undefined ? null : from };
 }
 
 // ---- Diplomacy: peace pact actions ----
@@ -1482,6 +1594,19 @@ function resolvePlannedRound(game) {
   const ownersAtStart = p.peace ? Object.assign({}, game.owners) : null;
   const pactEvents = [];
 
+  // v9 prizes: the leader is fixed at round start (most states, then most
+  // troops; a tie means no leader). Sides serving a pact-breach penalty get no
+  // growth and no prizes this round. Capture rewards are paid at growth.
+  const leader = computeLeader(game);
+  p.leader = leader;
+  const penalizedSides = new Set();
+  if (p.peace) {
+    for (const k of Object.keys(p.peace.penalties || {})) {
+      if (p.peace.penalties[k] >= resolvedRound) penalizedSides.add(k);
+    }
+  }
+  const captureReward = {};   // playerId -> +2 troops per enemy state captured this round (added to their capital)
+
   // Shadow War: snapshot what each side could see before anything changes (used
   // to filter the round report per viewer), then make sure capitals exist.
   if (rules.fog) {
@@ -1566,8 +1691,18 @@ function resolvePlannedRound(game) {
       const b = resolveBattle(a.amount, D);
       if (b.captured) {
         setOwner(game, to, a.owner);
-        game.troops[to] = b.attackersLeft;
-        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "captured", troopsAfter: b.attackersLeft, prevOwner: curOwner });
+        const mySide = sideKeyOf(game, a.owner);
+        // Leader bounty: +5 troops on the captured state immediately (stacks
+        // with the capture reward; a penalised side wins no prizes at all).
+        const bounty = (curOwner && curOwner === leader && !penalizedSides.has(mySide)) ? 5 : 0;
+        const remaining = bounty ? Math.min(MAX_TROOPS, b.attackersLeft + bounty) : b.attackersLeft;
+        // Capture reward: +2 troops next round (to the capital) for every
+        // state taken from another player or bot - neutral states do not count.
+        if (curOwner && !isFriendlyOwner(game, a.owner, curOwner) && !penalizedSides.has(mySide)) {
+          captureReward[a.owner] = (captureReward[a.owner] || 0) + 2;
+        }
+        game.troops[to] = remaining;
+        events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "captured", troopsAfter: remaining, prevOwner: curOwner, bounty });
       } else if (b.defendersLeft > 0) {
         game.troops[to] = b.defendersLeft;
         events.push({ t: "attack", owner: a.owner, from: a.from, to, amount: a.amount, defenders: D, outcome: "repelled", troopsAfter: b.defendersLeft, prevOwner: curOwner });
@@ -1581,13 +1716,14 @@ function resolvePlannedRound(game) {
   }
 
   // 4.5) Diplomacy: attacking a peace-pact partner is allowed, but it is a
-  // breach. The pact ends immediately and the breaker's side gains no growth
-  // at the end of the NEXT round (end of round R+1 for a breach in round R).
+  // breach. The pact ends immediately and the breaker's side gets NO new
+  // troops for 2 rounds: rounds R+1 and R+2 after a breach in round R (no
+  // growth, no prizes). Breaking another pact restarts the 2 rounds.
   if (p.peace) {
     for (const br of findPactBreaches(game, resolvedRound, ownersAtStart, attacks)) {
       p.peace.pacts = p.peace.pacts.filter((pt) => pt.id !== br.pactId);
-      p.peace.penalties[br.breaker] = resolvedRound + 1;
-      pactEvents.push({ t: "broken", breaker: br.breaker, victim: br.victim, by: br.by, state: br.state, round: resolvedRound, penaltyRound: resolvedRound + 1 });
+      p.peace.penalties[br.breaker] = resolvedRound + 2;   // last penalised round, inclusive
+      pactEvents.push({ t: "broken", breaker: br.breaker, victim: br.victim, by: br.by, state: br.state, round: resolvedRound, penaltyRound: resolvedRound + 1, penaltyUntil: resolvedRound + 2, penaltyRounds: 2 });
     }
   }
 
@@ -1634,18 +1770,45 @@ function resolvePlannedRound(game) {
     p.peace.proposals = [];
   }
 
-  // 6) growth (Diplomacy: a side that broke a pact last round gains nothing now)
+  // 6) growth (Diplomacy: a side serving a pact-breach penalty gets nothing -
+  // no growth and no prizes - for 2 rounds after the break)
   const skipGrowth = new Set();
   if (p.peace) {
     for (const k of Object.keys(p.peace.penalties)) {
-      if (p.peace.penalties[k] === resolvedRound) {
+      const until = p.peace.penalties[k];
+      // A breach in round R penalises rounds R+1 and R+2 (last penalised
+      // round = until). The breach round R itself still grows normally.
+      const penalisedThisRound = resolvedRound >= until - 1 && resolvedRound <= until;
+      if (penalisedThisRound) {
         skipGrowth.add(k);
-        delete p.peace.penalties[k];
-        pactEvents.push({ t: "penalty", side: k, round: resolvedRound });
-      } else if (p.peace.penalties[k] < resolvedRound) delete p.peace.penalties[k];
+        pactEvents.push({ t: "penalty", side: k, round: resolvedRound, roundsLeft: until - resolvedRound + 1 });
+        if (until === resolvedRound) delete p.peace.penalties[k];
+      }
     }
   }
   applyPlannedGrowth(game, skipGrowth);
+
+  // 6b) capture reward: +2 troops per enemy state captured this round, added
+  // to the capturer's capital at the start of next round (30 cap applies; a
+  // capital already above the cap is never reduced). Penalised sides (and
+  // players eliminated this round) get nothing. Fog modes do not name the
+  // capital state in the public event.
+  for (const pid of Object.keys(captureReward)) {
+    const pl = game.players[pid];
+    if (!pl || !pl.alive) continue;
+    if (skipGrowth.has(sideKeyOf(game, pid))) continue;
+    const bonus = captureReward[pid];
+    const capId = game.capitals[pid];
+    if (bonus > 0 && capId !== undefined && game.owners[capId] === pid) {
+      const cur = game.troops[capId] || 0;
+      if (cur < rules.troopCap) game.troops[capId] = Math.min(rules.troopCap, cur + bonus);
+    }
+    const ev = { t: "captureReward", owner: pid, bonus };
+    if (game.rules.fog) ev.hiddenCapital = true; else ev.state = capId === undefined ? null : capId;
+    events.push(ev);
+  }
+  // Leader for the NEXT round (after growth, so troops break state ties).
+  p.leader = computeLeader(game);
 
   // 7) key-city hold streaks per side
   const scores = plannedScores(game);
@@ -1662,6 +1825,7 @@ function resolvePlannedRound(game) {
   const end = plannedEndCheck(game, resolvedRound, scores, keyHold);
   const result = {
     round: resolvedRound, events, pactEvents, keyHold, capitals: Object.assign({}, game.capitals), scores,
+    leader: p.leader || null, leaderAtStart: leader, penalized: [...penalizedSides],
     winner: end ? { reason: end.reason, side: end.sideKey || null } : null
   };
   p.lastResult = result;
@@ -1734,9 +1898,10 @@ function plannedAfterDeparture(game) {
   const sides = Object.keys(scores);
   if (sides.length > 1) return false;
   const end = sides.length === 1 ? { reason: "elimination", sideKey: sides[0] } : { reason: "draw", sideKey: null };
+  game.planned.leader = computeLeader(game);
   const result = {
-    round: game.planned.round, events: [], keyHold: game.planned.keyHold,
-    capitals: Object.assign({}, game.capitals), scores,
+    round: game.planned.round, events: [], pactEvents: [], keyHold: game.planned.keyHold,
+    capitals: Object.assign({}, game.capitals), scores, leader: game.planned.leader,
     winner: { reason: end.reason, side: end.sideKey || null }
   };
   game.planned.lastResult = result;
@@ -2075,8 +2240,22 @@ function startGameLoop(game) {
   }, TICK_MS);
 }
 
-// ---- Rules screen phase: play starts only after every human pressed "Let's
-// play" or 20 s passed, so nobody is caught reading rules while the clock runs.
+// ---- Rules screen phase: v9 has NO auto-start timer. A match with the rules
+// handshake starts only when every connected human pressed Ready; bots count
+// as always ready. A human who disconnects or leaves before starting drops out
+// of the count, so the rest can start without them. Round timers are unaffected.
+function connectedHumans(game) {
+  return (game.humanSockets || []).filter((s) => s && s.connected && game.players[s.id] && !game.players[s.id].isBot);
+}
+function rulesProgressPayload(game) {
+  const connected = connectedHumans(game);
+  const ready = connected.filter((s) => game.rulesReady.has(s.id)).map((s) => s.id);
+  return { roomId: game.roomId, phase: game.phase, ready, total: connected.length, connected: connected.map((s) => s.id) };
+}
+function emitRulesProgress(game) {
+  if (!game || game.phase !== "rules") return;
+  io.to(game.roomId).emit("rulesProgress", rulesProgressPayload(game));
+}
 function beginGame(game) {
   if (!game || game.phase !== "rules") return;
   game.phase = "play";
@@ -2089,8 +2268,19 @@ function beginGame(game) {
 
 function checkRulesReady(game) {
   if (!game || game.phase !== "rules") return;
-  const humans = Object.values(game.players).filter((p) => !p.isBot);
-  if (humans.every((p) => game.rulesReady.has(p.id))) beginGame(game);
+  const humans = connectedHumans(game);
+  if (humans.length && humans.every((s) => game.rulesReady.has(s.id))) beginGame(game);
+}
+
+// A human left (disconnect / leaveGame) before the match began: drop them from
+// the ready count and tell everyone still waiting.
+function dropHumanFromRules(game, socket) {
+  if (!game || game.phase !== "rules") return false;
+  game.rulesReady.delete(socket.id);
+  if (Array.isArray(game.humanSockets)) game.humanSockets = game.humanSockets.filter((s) => s !== socket && s.id !== socket.id);
+  emitRulesProgress(game);
+  checkRulesReady(game);
+  return true;
 }
 
 function launchGame(roomId, humanSockets, settings, botCount) {
@@ -2099,10 +2289,11 @@ function launchGame(roomId, humanSockets, settings, botCount) {
   const flow = humanSockets.length > 0 && humanSockets.every((s) => s.supportsRules);
   game.humanSockets = humanSockets.slice();   // fallback for per-viewer fog state when fetchSockets is unavailable
   humanSockets.forEach((s) => {
-    s.emit("matchFound", { roomId, playerId: s.id, state: serializeStateFor(game, s.id), settings: game.settings, rulesFlow: flow });
+    s.emit("matchFound", { roomId, playerId: s.id, state: serializeStateFor(game, s.id), settings: game.settings, rulesFlow: flow, ready: [] });
   });
   if (flow) {
-    game.rulesTimer = setTimeout(() => beginGame(game), RULES_WAIT_MS);
+    // v9: no timer. Wait for every connected human to press Ready (bots are always ready).
+    emitRulesProgress(game);
   } else {
     // legacy clients without a rules screen: start right away
     game.rulesTimer = setTimeout(() => beginGame(game), 100);
@@ -2402,7 +2593,8 @@ io.on("connection", (socket) => {
     const game = rooms[roomId];
     if (!game || game.phase !== "rules" || !game.players[socket.id] || game.players[socket.id].isBot) return;
     game.rulesReady.add(socket.id);
-    checkRulesReady(game);
+    emitRulesProgress(game);     // everyone sees "x/y ready"
+    checkRulesReady(game);       // starts only when every connected human is ready
   });
 
   // ---- Custom match: create a private lobby with a shareable code ----
@@ -2563,8 +2755,7 @@ io.on("connection", (socket) => {
     socket.leave(roomId);
 
     if (game.phase === "rules") {
-      game.rulesReady.add(socket.id);
-      checkRulesReady(game);
+      dropHumanFromRules(game, socket);   // no longer counted; the rest may now start
       return;
     }
     recordDepartureLoss(game, socket.id);
@@ -2663,11 +2854,22 @@ io.on("connection", (socket) => {
   socket.on("chooseCapital", (payload) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
-    if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, message: "Capitals are only chosen in Shadow War." }); return; }
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "choose", message: "Capitals are only chosen in Shadow War." }); return; }
     const r = shadowChooseCapital(game, socket.id, stateId);
-    if (!r.ok) { socket.emit("capitalResult", { ok: false, message: r.message }); return; }
-    socket.emit("capitalResult", { ok: true, state: r.state });
+    if (!r.ok) { socket.emit("capitalResult", { ok: false, action: "choose", message: r.message }); return; }
+    socket.emit("capitalResult", { ok: true, action: "choose", state: r.state });
     // own side sees the choice; enemies get no capital information
+    emitGameState(game);
+  });
+
+  // ---- Mastermind / Diplomacy: move your capital once per match (free action) ----
+  socket.on("moveCapital", (payload) => {
+    const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
+    const game = rooms[roomId];
+    if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "move", message: "You can only move your capital during a planned round." }); return; }
+    const r = moveCapital(game, socket.id, stateId);
+    if (!r.ok) { socket.emit("capitalResult", { ok: false, action: "move", message: r.message }); return; }
+    socket.emit("capitalResult", { ok: true, action: "move", state: r.state, from: r.from });
     emitGameState(game);
   });
 
@@ -2978,8 +3180,7 @@ io.on("connection", (socket) => {
         // release their territories to neutral instead of ending the game
         releasePlayerFromBoard(game, socket.id);
         if (game.phase === "rules") {
-          game.rulesReady.add(socket.id);
-          checkRulesReady(game);
+          dropHumanFromRules(game, socket);   // disconnected players drop out of the ready count
         } else {
           recordDepartureLoss(game, socket.id);
           if (game.planned) {
@@ -2997,16 +3198,17 @@ io.on("connection", (socket) => {
 // Admin credentials were accepted, so server-written results are actually live.
 app.get("/health", (req, res) => res.json({
   ok: true,
-  version: 8,
+  version: 9,
   firebaseAdmin: !!firebaseState.admin,
   firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
 }));
 
-app.get("/version", (req, res) => res.send("State Conquest server - v8 diplomacy: adds Diplomacy (60 s rounds, 2 orders, 3+ sides, optional 3-round peace pacts with breach penalties, win by controlling half the world, server-relayed chat) on top of v7 shadow (Shadow War: 40 s rounds, fog of war, spies, secret capitals, no trading), v6 mastermind (planned orders, capitals + key cities), v5 setup (countries 18/24/30/36, Solo/Quick/Custom, rules screen, wait-or-bots offer)"));
+app.get("/version", (req, res) => res.send("State Conquest server - v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind and Diplomacy (Diplomacy now shows a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module || !module.parent) {
-  server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`));
+  // Geometry (Voronoi neighbours) is ready before the first match can be created.
+  geometryReady.then(() => server.listen(PORT, () => console.log(`State Conquest server running on port ${PORT}`)));
 }
 
 // Exported for the local test harnesses (the HTTP server only listens when this
@@ -3014,5 +3216,10 @@ if (require.main === module || !module.parent) {
 module.exports = {
   server, io, rooms, firebaseState, verifyFirebaseToken, recordGameResults,
   initGameStats, setOwner, countStatesOf, tradeValidationError, botTradeDecision,
-  releasePlayerFromBoard, createGame, serializeState
+  releasePlayerFromBoard, createGame, serializeState,
+  // v9 helpers for tests
+  geometryReady, COUNTRY_SETS, PLANNED_MODES, plannedRules, moveCapital, computeLeader,
+  initPlannedGame, startPlannedGame, resolvePlannedRound, validatePlannedOrders,
+  plannedPublicView, plannedResultFor, beginGame, checkRulesReady, rulesProgressPayload,
+  launchGame, plannedAfterDeparture, finishPlannedGame, serializeStateFor, getGeometryError: () => geometryError
 };

@@ -44,13 +44,12 @@ Environment variables (defaults in parentheses):
 | `FIREBASE_SERVICE_ACCOUNT` | **Required for live stats/history.** The Firebase service-account key JSON (raw JSON, a JSON string, or base64 of the JSON). Create it in Firebase Console → Project settings → Service accounts → Generate new private key, then paste it into Render's environment settings. Never commit it to this repo. |
 | `FIREBASE_DATABASE_URL` | Realtime Database URL (default `https://councure-the-state-default-rtdb.firebaseio.com`) |
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
-| `RULES_WAIT_MS` (20000) | Max time on the rules screen before the match starts anyway |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
 | `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
 | `DIPLOMACY_ROUND_MS` (60000) | Diplomacy round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v8 diplomacy: adds Diplomacy … on top of v7 shadow …, v6 mastermind …, v5 setup …`.
-The Diplomacy client needs v8: do not publish `index.html` until Render shows `v8 diplomacy`.
+`GET /version` on this build returns `State Conquest server - v9 …`.
+The Diplomacy client needs v9: do not publish `index.html` until Render shows `v9`.
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
@@ -91,6 +90,7 @@ Menu → **Play Solo** → pick Game Mode, Bots (1–5), Countries (18 / 24 / 30
 **Start Solo Game** → rules screen → **Let's Play**.
 
 - **Rapid**, **Mastermind**, **Shadow War** and **Diplomacy** are all enabled in this build.
+- **Rapid's neighbour map is unchanged** (v9 Voronoi-based corner-touching adjacency applies to Mastermind, Shadow War and Diplomacy only; Rapid keeps its original hand-written borders exactly).
 - **Diplomacy** needs at least 3 sides: Solo offers 2–5 bots; Custom/Quick Free For All offers 3–6 players; Team Up offers only 3 teams of 2 (6 players). A Peace pacts On/Off toggle is available in Solo and Custom (on by default).
 - 18 countries is disabled for 5–6 players (pick 24/30/36); the server enforces the same rule.
 - Your last choices are remembered on the device (`sc_setup` in localStorage) and restored on reload.
@@ -118,9 +118,11 @@ players, bots to add, countries, map, bot difficulty) → **Create Match** → s
 - Joining with a bad/expired code shows an error and keeps you on the setup screen.
 
 ### Rules screen
-Every match (Solo, Quick, Custom) shows the rules first. **Let's Play** sends
-`rulesReady`; the match starts when everyone is ready (the server starts it after 20 s at most).
-Game timers/protection begin only when the rules screen closes.
+Every match (Solo, Quick, Custom) shows the rules first. There is **no auto-start timer**.
+**Let's Play** sends `rulesReady`; the match starts only when every connected human has pressed
+Ready (shown as `x/y ready`). Bots always count as ready. A human who disconnects or leaves the
+lobby drops out of the count, so the rest can start without them. Game timers/protection begin
+only when the rules screen closes and the server emits `rulesBegin`.
 
 ### Mastermind (planned-orders mode)
 
@@ -134,6 +136,10 @@ Custom).
   the round as soon as every human player has locked in (with no orders it shows **Pass & Lock In**);
   otherwise the round resolves when the timer hits 0:00. The round-result card lists captures, losses,
   repulses, reinforcements, border clashes and your key-city standing.
+- **Move Capital** (once per match): during planning you may move your capital to any state you own
+  with the **👑 Move Capital** button (confirmation prompt). It costs no order and applies before
+  combat. Losing the chosen state later, or an automatic relocation, never uses up your one manual
+  move.
 - **Valid targets**: attacks only on neighbouring states — neutral states, or enemy states from
   round 4 on (**no attacks on other players in rounds 1–3**). Reinforcements only to your own / your
   team's states connected to the source through friendly land. The picker and the server apply the
@@ -148,8 +154,12 @@ Custom).
   land grow **+2**, cut-off states grow **+0**, all capped at **30** troops (states already above 30
   are never reduced). Losing your capital moves it to your strongest remaining state (lowest state
   number on ties).
-- **Map markers**: 👑 capital = star with your colour ring; **key cities** (USA, Brazil, UK, Russia,
-  China) = gold diamond; queued orders = red attack / blue reinforce arrows with troop count.
+- **Map markers**: 👑 capital = star with your colour ring; 👑 **leader** (most states at round start,
+  then most troops; a tie means no leader) = crown on their capital; **key cities** (USA, Brazil, UK,
+  Russia, China) = gold diamond; queued orders = red attack / blue reinforce arrows with troop count.
+- **Prizes**: capturing a state from the leader gives **+5 troops on it immediately** (leader bounty).
+  Capturing any state from another player or bot (not neutral) gives **+2 extra troops on your capital
+  next round** (capture reward, 30 cap). Both prizes stack.
 - **Win**: hold **3 of the 5 key cities for 3 consecutive rounds** → instant win. Otherwise the match
   ends after **round 25**: most key cities, then most states, then most troops; still level = draw.
   Last side standing also wins. The `gameOver` message explains the reason (`key_cities`,
@@ -205,29 +215,43 @@ deterministic planned-orders engine as Mastermind, with these differences:
 
 Pick **Diplomacy** on any setup screen. It uses the planned-orders engine with these rules:
 
-- **Rounds**: 60 s each (server `DIPLOMACY_ROUND_MS`), **2 orders per round**, full map (no fog,
-  no key cities, no capital mechanic). Every player starts with 1 state / 10 troops. Rounds 1–3 are
-  expansion rounds (no attacks on other players); from round 4 you may attack neighbours.
+- **Rounds**: 60 s each (server `DIPLOMACY_ROUND_MS`), **3 orders per round**, at most one per
+  state, full map (no fog, no key cities). Every player starts with 1 state / 10 troops. Rounds 1–3
+  are expansion rounds (no attacks on other players); from round 4 you may attack neighbours.
   Deterministic combat: `attackers × 5 > defenders × 6` captures; reinforcements resolve first,
-  then opposite-direction border clashes, then multi-attacker largest-first. Every owned state
-  grows +2 per round up to 30.
+  then opposite-direction border clashes, then multi-attacker largest-first. Every owned state grows
+  +2 per round up to 30.
+- **Capital & visibility**: your starting state is your visible capital 👑. It has **no effect on
+  growth, elimination or winning**, but it is shown on the map and in the Orders panel. You may move
+  it to any state you own **once per match** during planning with **👑 Move Capital** (confirmation
+  prompt) — it costs no order and applies before combat. If your capital is captured it relocates
+  automatically to your strongest remaining state; that never uses up your one manual move.
 - **Sides & win**: Free For All 3–6 players each own a side; Team Up is 3 teams of 2 (6 players).
   Win by controlling **at least half of all states** at the end of a round (checked before the
   round-25 fallback). Normal elimination applies; if no side reaches half the map, after round 25
   the most states → most troops → draw decides.
+- **Leader & prizes**: at the start of each round the side with the most states (then most troops;
+  a tie means no leader) is the **leader**, marked with a 👑 crown on their capital. Capturing a
+  state from the leader gives **+5 troops on it immediately** (leader bounty). Capturing any state
+  from another player or bot (not neutral) gives **+2 extra troops on your capital next round**
+  (capture reward, 30 cap). Both prizes stack.
 - **Peace pacts** (host toggle, default on): bilateral between two sides, proposed during planning
   by any member and accepted/declined by any member of the other side. A signed pact starts the
   next round and lasts 3 rounds; a side may hold pacts with several partners. Pacts and proposals
-  are private to the two sides. Attacking a partner **breaks the pact publicly** and the breaker's
-  side gains **0 troops in the growth step of the next round**. Pacts end when a side is eliminated
-  or surrenders (or the host turns pacts off).
+  are private to the two sides. Attacking a partner **breaks the pact publicly**: everyone gets one
+  whole-screen red flash + siren for 1 second, an announcement `⚠️ [Name] broke the peace pact!
+  No new troops for 2 rounds`, and the breaker's name and states are highlighted. The breaker's
+  side gains **no new troops for 2 rounds** (no growth, no prizes — rounds R+1 and R+2 after a
+  breach in round R). Breaking another pact restarts the 2 rounds. Pacts end when a side is
+  eliminated or surrenders (or the host turns pacts off).
 - **Trading**: one outgoing offer per player per round; unanswered offers expire on the server after
   25 seconds; accepted trades execute immediately and cancel any queued orders involving the traded
   states. Offers and answers travel only over Socket.IO (no browser Firebase `trades/` relay). Bots
   are answered by the server (after a short pause) and never send offers.
 - **Chat**: server-relayed over Socket.IO with per-audience filtering (no public channel in
-  Diplomacy: **side chat + private messages**). Rapid keeps Everyone (+ Team) + PMs; other team
-  modes use side chat + PMs; Mastermind/Shadow FFA are PM only. Firebase `chats/` is no longer used.
+  Diplomacy: **side chat + private messages**; only pact breaches are announced publicly). Rapid
+  keeps Everyone (+ Team) + PMs; other team modes use side chat + PMs; Mastermind/Shadow FFA are PM
+  only. Firebase `chats/` is no longer used.
 - **Bots** follow the same rules (they may propose/accept pacts; difficulty changes decision quality
   only, never resolution).
 

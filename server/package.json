@@ -6,6 +6,7 @@
     "start": "node server.js"
   },
   "dependencies": {
+    "d3-delaunay": "^6.0.6",
     "express": "^4.19.2",
     "firebase-admin": "^12.7.0",
     "socket.io": "^4.7.5"

@@ -801,7 +801,8 @@ const rulesStatus = document.getElementById("rulesStatus");
 const rulesReadyBtn = document.getElementById("rulesReadyBtn");
 
 let gamePhase = "none";        // "rules" | "play" | "over"
-let rulesCountdown = null;
+let rulesReadyIds = [];        // v9: humans who pressed Ready (x/y ready); no auto-start timer
+let rulesTotal = 0;
 
 // ---- Game modes ---------------------------------------------------------
 // A mode unlocks only when its server rules engine exists; buttons for modes
@@ -825,11 +826,14 @@ const GAME_MODE_INFO = {
   mastermind: {
     name: "Mastermind", icon: ICON_MIND, desc: "30s rounds, key cities and capitals",
     rules: [
+      "The match starts only when every connected player presses Ready (bots are always ready).",
       "Each round lasts 30 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in.",
-      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
+      "Attacks only work on neighbouring states: any state whose territory touches the attacking state's territory (even at a single corner), plus the few sea links between islands. Neutral states can always be attacked; enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
       "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
       "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
-      "Growth at the end of every round: your capital +4, every state connected to your capital through friendly land +2, cut-off states +0, all capped at 30 troops. Losing your capital moves it to your strongest remaining state.",
+      "Capital: you may move your capital to any state you own ONCE per match during planning (👑 Move Capital, with a confirmation). It costs no order and applies before combat. Losing your capital moves it automatically to your strongest remaining state; that never uses up your one manual move.",
+      "Growth at the end of every round: your capital +4, every state connected to your capital through friendly land +2, cut-off states +0, all capped at 30 troops.",
+      "Prizes: the leader (most states at round start, then most troops; a tie means no leader) is marked with a crown 👑. Capture a state from the leader for +5 troops on it immediately. Every state you capture from another player or bot (not neutral) gives +2 extra troops next round on your capital (30 cap). Both prizes stack.",
       "Key cities: USA, Brazil, UK, Russia and China are marked with a gold diamond. Hold 3 of the 5 for 3 consecutive rounds to win instantly. If nobody has won by the end of round 25, most key cities wins, then most states, then most troops — otherwise it's a draw.",
       "Trades: one offer per player per round; accepted trades happen immediately (a traded-away capital moves to the strongest kept state). Orders are re-checked when the round resolves, so orders for states you no longer own are dropped. The last side standing also wins."
     ]
@@ -837,29 +841,34 @@ const GAME_MODE_INFO = {
   shadow: {
     name: "Shadow War", icon: ICON_EYE, desc: "40s rounds, fog of war, 3 spies, secret capital",
     rules: [
+      "The match starts only when every connected player presses Ready (bots are always ready).",
       "Each round lasts 40 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in. No trading.",
       "You start with 2 connected home states. During round 1, secretly choose one of them as your capital (👑) — only you and your team see it. If you do not choose, your safest state is picked for you when round 1 resolves. Your capital can never move.",
       "Fog of war: troop counts are shown only on your states, your team's states and every state next to them. Everything else shows only who owns it and “?” for troops — counts are revealed when you capture a state.",
       "Spies: you have 3 spy uses for the whole match (free actions — they do not use an order). Press 🕵️ Spy, then tap any state to learn its exact troop count for that round. Your whole team sees the result; the spied player is not told. Spying the same state twice in one round is wasted, so it is refused.",
-      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can only move between your own or your team's states connected through friendly land.",
+      "Attacks only work on neighbouring states: any state whose territory touches the attacking state's territory (even at a single corner), plus the few sea links between islands. Neutral states can always be attacked; enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can only move between your own or your team's states connected through friendly land.",
       "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
       "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
       "Losing your capital eliminates you at the end of the round — every state you still own becomes neutral and keeps the troops standing on it. Your orders for that round still resolve. If your team still has players alive, they fight on.",
+      "Prizes: the leader (most states at round start, then most troops; a tie means no leader) is marked with a crown 👑. Capture a state from the leader for +5 troops on it immediately. Every state you capture from another player or bot (not neutral) gives +2 extra troops next round on your capital (30 cap). Both prizes stack. Round results never reveal hidden troop counts or anyone's secret capital.",
       "Every owned state gains +2 troops at the end of each round, up to 30. The last side standing wins. After round 25: most states wins, then most troops — otherwise it is a draw."
     ]
   },
   diplomacy: {
     name: "Diplomacy", icon: ICON_DOVE, desc: "60s rounds, peace pacts and private chat",
     rules: [
-      "Each round lasts 60 seconds and you can queue up to 2 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in.",
+      "The match starts only when every connected player presses Ready (bots are always ready).",
+      "Each round lasts 60 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in.",
       "At least 3 sides must play: 3–6 players in Free For All, or Team Up with 3 teams of 2 (6 players). You start with 1 state and 10 troops; neutral states have 2 troops.",
-      "Attacks only work on neighbouring states: neutral states, or enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
+      "Attacks only work on neighbouring states: any state whose territory touches the attacking state's territory (even at a single corner), plus the few sea links between islands. Neutral states can always be attacked; enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can move to any of your own or your team's states connected through friendly land.",
       "Combat is deterministic. An attack captures only if attackers > 1.2 × defenders. Each attacker removes one defender and each defender removes one attacker — if the attack fails both sides are destroyed 1-for-1 (a state left with 0 defenders and 0 attackers becomes neutral).",
       "Resolution order: all ordered troops leave their states → reinforcements land → armies crossing the same border in opposite directions clash 1-for-1 (survivors keep marching) → each remaining target is attacked largest force first (ties: lower state number first).",
+      "Capital: your starting state is your visible capital 👑 (it has no effect on growth, elimination or winning). You may move it to any state you own ONCE per match during planning (👑 Move Capital, with a confirmation) — it costs no order and applies before combat. If it is captured, it automatically moves to your strongest remaining state; that never uses up your one manual move.",
       "Growth: every state you own gains +2 troops at the end of each round, up to 30 (including your capital).",
-      "Peace pacts (when enabled by the host): propose a pact to another side during planning; any member of that side can accept or decline. An accepted pact starts at the beginning of the next round and lasts 3 rounds. Each side may hold pacts with several partners. Pacts are private to the two sides. Attacking a partner is allowed, but it is a breach: the pact ends immediately, everyone is told, and the breaker's side gains 0 troops in the growth step at the end of the NEXT round. A pact ends if either side is eliminated.",
+      "Prizes: the leader (most states at round start, then most troops; a tie means no leader) is marked with a crown 👑. Capture a state from the leader for +5 troops on it immediately. Every state you capture from another player or bot (not neutral) gives +2 extra troops next round on your capital (30 cap). Both prizes stack.",
+      "Peace pacts (when enabled by the host): propose a pact to another side during planning; any member of that side can accept or decline. An accepted pact starts at the beginning of the next round and lasts 3 rounds. Each side may hold pacts with several partners. Pacts are private to the two sides. Attacking a partner is allowed, but it is a breach: the pact ends immediately and everyone is alerted (red flash, siren and announcement). The breaker's side gets NO new troops for 2 rounds — no growth and no prizes in the next two rounds — and the breaker's name and states are highlighted for those 2 rounds. Breaking another pact restarts the 2 rounds. A pact ends if either side is eliminated.",
       "Trades: one trade offer per player per round; offers expire at the end of the round and accepted trades happen immediately. Any queued orders involving a traded state are cancelled. Bots answer offers but never send them.",
-      "Private chat: no public channel in Diplomacy — use side chat and private messages. Only pact breaches are announced publicly.",
+      "Private chat: no public channel in Diplomacy — use side chat and private messages. Only pact breaches (and their 2-round penalty) are announced publicly.",
       "Win by controlling at least half of all states (rounded up) at the end of any round — checked before the round-25 fallback. Losing all your states eliminates you. If nobody holds half by the end of round 25: most states wins, then most troops — otherwise it is a draw. The last side standing also wins."
     ]
   }
@@ -1182,6 +1191,16 @@ function leaveQuickWait(backToSetup) {
 }
 
 // ---- Rules screen (shown before every match, everyone must see it) ----
+// v9: there is NO auto-start timer. The server starts the match only when every
+// connected human pressed Ready; disconnected players drop out of the count and
+// bots are always ready. Everyone sees "x/y ready".
+function paintRulesStatus() {
+  if (gamePhase !== "rules" || rulesScreen.style.display !== "flex") return;
+  const total = rulesTotal || Math.max(1, Object.keys((state && state.players) || {}).filter((pid) => state.players[pid] && !state.players[pid].isBot).length);
+  const ready = rulesReadyIds.length;
+  if (!rulesReadyBtn.disabled) rulesStatus.textContent = `Read the rules, then press Let's Play. ${ready}/${total} ready — the match starts only when everyone is ready.`;
+  else rulesStatus.textContent = `Waiting for other players… ${ready}/${total} ready.`;
+}
 function showRules(data) {
   const s = Object.assign({}, (data && data.settings) || {}, (data && data.state && data.state.settings) || {});
   const info = GAME_MODE_INFO[s.gameMode] || GAME_MODE_INFO.rapid;
@@ -1192,31 +1211,26 @@ function showRules(data) {
   rulesBody.appendChild(ul);
   rulesReadyBtn.disabled = false;
   rulesReadyBtn.textContent = "Let's Play";
-  rulesStatus.textContent = "Read the rules, then press Let's Play. The match starts when everyone is ready (or after 20s).";
+  rulesReadyIds = Array.isArray(data && data.ready) ? data.ready.slice() : [];
+  rulesTotal = Object.keys((data && data.state && data.state.players) || {}).filter((pid) => data.state.players[pid] && !data.state.players[pid].isBot).length;
   rulesScreen.style.display = "flex";
-  clearInterval(rulesCountdown);
-  const until = Date.now() + 20000;
-  rulesCountdown = setInterval(() => {
-    if (gamePhase !== "rules" || rulesScreen.style.display !== "flex") { clearInterval(rulesCountdown); rulesCountdown = null; return; }
-    const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
-    if (!rulesReadyBtn.disabled) rulesStatus.textContent = `Read the rules, then press Let's Play. Round 1 starts in ${left}s at the latest.`;
-    else rulesStatus.textContent = `Waiting for other players to get ready… Round 1 starts in ${left}s at the latest.`;
-  }, 500);
+  rulesBody.scrollTop = 0;
+  paintRulesStatus();
 }
 function hideRules() {
-  clearInterval(rulesCountdown);
-  rulesCountdown = null;
   rulesScreen.style.display = "none";
   rulesReadyBtn.disabled = false;
   rulesReadyBtn.textContent = "Let's Play";
   rulesStatus.textContent = "";
+  rulesReadyIds = [];
+  rulesTotal = 0;
 }
 rulesReadyBtn.onclick = () => {
-  if (!socket || !roomId) return;
+  if (!socket || !roomId || rulesReadyBtn.disabled) return;
   rulesReadyBtn.disabled = true;
   rulesReadyBtn.textContent = "Ready ✓";
-  rulesStatus.textContent = "Waiting for other players…";
   socket.emit("rulesReady", { roomId });
+  paintRulesStatus();
 };
 
 // Inline SVG icons for format controls
@@ -1929,16 +1943,19 @@ function mapInsets() {
   const iy = Math.round(Math.max(8, Math.min(32, h * 0.04)));
   return { x: ix, y: iy, w: Math.max(40, w - ix * 2), h: Math.max(40, h - iy * 2) };
 }
+// v9: the Voronoi diagram is built ONCE in the fixed 0-100 map space (the same
+// space the server uses), never in screen pixels. getGeom() then maps the
+// resulting cells onto the canvas, so the drawn borders - including countries
+// that only touch at a corner - always match the server's neighbour list.
 function buildVoronoi() {
   const total = state.countries.length;
   const points = [];
   for (let id = 0; id < total; id++) {
-    const p = territoryPos(id);
-    points.push([p.x, p.y]);
+    const c = state.countries[id];
+    points.push([c.x, c.y]);
   }
-  const m = mapInsets();
   const delaunay = d3.Delaunay.from(points);
-  return delaunay.voronoi([m.x, m.y, m.x + m.w, m.y + m.h]);
+  return delaunay.voronoi([0, 0, 100, 100]);
 }
 document.getElementById("playAgainBtn").onclick = () => location.reload();
 
@@ -2014,8 +2031,8 @@ socket.on("matchFound", (data) => {
   if (isSoloGame) ChatUI.stop(); else ChatUI.start();
   if (window.__plannedOnMatch) window.__plannedOnMatch(data);
   if (data.rulesFlow) {
-    // Rules screen first: the game clock only starts once everyone is ready
-    // (or the 20s rules timer runs out) - the server announces this with rulesBegin.
+    // Rules screen first: v9 has no auto-start timer - the server starts the
+    // match only once every connected human pressed Ready, announced with rulesBegin.
     gamePhase = "rules";
     showRules(data);
   } else {
@@ -2024,6 +2041,14 @@ socket.on("matchFound", (data) => {
     hideRules();
     gameStartAt = Date.now();
   }
+});
+
+socket.on("rulesProgress", (d) => {
+  // v9: x/y ready - who pressed Ready among the currently connected humans
+  if (!d) return;
+  rulesReadyIds = Array.isArray(d.ready) ? d.ready : [];
+  if (typeof d.total === "number") rulesTotal = d.total;
+  paintRulesStatus();
 });
 
 socket.on("rulesBegin", (payload) => {
@@ -2572,12 +2597,24 @@ function territoryRadius(id) {
 function nearestTerritory(px, py) {
   let best = null, bestDist = Infinity;
   const total = state.countries.length;
+  if (hasVoronoi) {
+    // Cells are Voronoi cells in the fixed 0-100 map space (only stretched onto
+    // the canvas), so the tap hits the cell whose site is nearest in that same
+    // fixed space. This always matches the tiles that are actually drawn.
+    const m = mapInsets();
+    const nx = ((px - m.x) / Math.max(1, m.w)) * 100, ny = ((py - m.y) / Math.max(1, m.h)) * 100;
+    for (let id = 0; id < total; id++) {
+      const c = state.countries[id];
+      const d = (c.x - nx) * (c.x - nx) + (c.y - ny) * (c.y - ny);
+      if (d < bestDist) { bestDist = d; best = id; }
+    }
+    return best; // whole canvas is tiled, any point belongs to some cell
+  }
   for (let id = 0; id < total; id++) {
     const p = territoryPos(id);
     const d = Math.hypot(p.x - px, p.y - py);
     if (d < bestDist) { bestDist = d; best = id; }
   }
-  if (hasVoronoi) return best; // whole canvas is tiled, any point belongs to some cell
   // circle-marker fallback: require the tap to be reasonably close to the marker
   return bestDist <= territoryRadius(best) + 24 ? best : null;
 }
@@ -2745,6 +2782,9 @@ function getGeom() {
     let poly = null;
     try { poly = voronoi.cellPolygon(id); } catch (e) { poly = null; }
     if (!poly || poly.length < 3) { cells[id] = null; continue; }
+    // cells are computed in the fixed 0-100 map space: stretch them onto the canvas insets
+    const mi = mapInsets();
+    poly = poly.map(([qx, qy]) => [mi.x + (qx / 100) * mi.w, mi.y + (qy / 100) * mi.h]);
     // unique vertices (cellPolygon repeats the first point at the end)
     const verts = [];
     for (let i = 0; i < poly.length; i++) {
@@ -4527,9 +4567,12 @@ function releaseMyStates(st) {
   let pFlash = null;         // { until, title, lines: [[kind, text]] }
   let pLastState = null;
   let pSpyMode = false;      // Shadow War: next tap on a state uses a spy
+  let pMoveCapMode = false;  // Mastermind/Diplomacy: "Move Capital" picker is open
+  let pAnnounceTimer = null;
+  const pAlertedBreaks = new Set();   // pact breaches already alerted on this client (one siren each)
   let pInfo = { round: 1, maxRounds: 25, maxOrders: 3, endsAt: 0, skew: 0, keyCities: [], capitals: {}, keyHold: {}, protectionRounds: 3,
     shadow: false, spiesLeft: 0, spiesPerPlayer: 0, spied: {}, visible: null, myCapital: null, myCapitalChosen: false,
-    peace: null, winStates: 0 };
+    peace: null, winStates: 0, capitalMoves: [], leader: null, penalties: {} };
   // Diplomacy is the planned mode with the 50% share win condition + peace pacts
   const isDiplomacy = () => !!(state && (state.gameMode === "diplomacy" || (state.settings && state.settings.gameMode === "diplomacy")));
   const playersOfSide = (side) => Object.keys((state && state.players) || {}).filter((pid) => sideKeyOf(pid) === String(side));
@@ -4579,6 +4622,25 @@ function releaseMyStates(st) {
     background:rgba(255,255,255,.06); border:1px solid rgba(212,169,74,.4); color:var(--parchment); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #ordersPanel .opCapBtn.on { background:linear-gradient(180deg,#f2c96b,#d4a94a); color:#151a24; font-weight:800; border-color:rgba(255,255,255,.55); }
   #ordersPanel .opCapBtn:disabled { opacity:.45; }
+  #ordersPanel .opMoveCap { display:none; flex-direction:column; gap:4px; padding:6px 7px; border-radius:9px;
+    background:rgba(242,201,107,.07); border:1px solid rgba(242,201,107,.32); }
+  #ordersPanel .opMoveCap .mcLbl { font-size:10px; line-height:1.35; color:var(--gold-bright); font-weight:700; }
+  #ordersPanel .opMoveCap .mcBtn { width:100%; min-height:32px; padding:5px 8px; margin:0; font-size:11px; letter-spacing:0; border-radius:8px; font-weight:700;
+    background:rgba(242,201,107,.14); border:1px solid rgba(242,201,107,.5); color:#fff3d6; }
+  #ordersPanel .opMoveCap .mcBtn:disabled { opacity:.42; filter:none; }
+  #ordersPanel .opMoveCap .mcList { display:flex; flex-wrap:wrap; gap:4px; }
+  #ordersPanel .opMoveCap .mcList .opCapBtn { flex:1 1 42%; }
+  #ordersPanel .opMoveCap .mcHint { font-size:10px; line-height:1.35; color:var(--muted); }
+  #ordersPanel .opLeader { color:#ffe3a0; font-weight:700; }
+  #ordersPanel .opCapView { color:var(--gold-bright); }
+  #pactAlert { position:fixed; inset:0; z-index:74; pointer-events:none; opacity:0;
+    background:radial-gradient(ellipse at center, rgba(255,40,30,.55), rgba(160,0,0,.86)); }
+  #pactAlert.show { animation:pactAlertFade 1s ease-out 1 both; }
+  @keyframes pactAlertFade { 0% { opacity:0; } 10% { opacity:1; } 100% { opacity:0; } }
+  #pactAnnounce { position:fixed; z-index:76; left:50%; top:14px; transform:translateX(-50%); max-width:min(94vw,560px); display:none; pointer-events:none;
+    padding:10px 16px; border-radius:12px; text-align:center; font:800 13px/1.35 'Inter',sans-serif; color:#fff3ef;
+    background:linear-gradient(180deg, rgba(150,22,16,.97), rgba(90,10,8,.97)); border:1px solid rgba(255,140,120,.8); box-shadow:0 12px 34px rgba(0,0,0,.6); }
+  #pactAnnounce.show { display:block; }
   #ordersPanel .opSpy { display:none; }
   #opSpyBtn { width:100%; min-height:34px; padding:6px 8px; margin:0; font-size:11.5px; letter-spacing:0; border-radius:9px; font-weight:700;
     background:rgba(140,120,255,.16); border:1px solid rgba(160,145,255,.55); color:#e4dcff; }
@@ -4627,6 +4689,7 @@ function releaseMyStates(st) {
       <div class="opHold" id="opHold"></div>
       <div class="opPeace" id="opPeace"></div>
       <div class="opCap" id="opCapBox"></div>
+      <div class="opMoveCap" id="opMoveCap"></div>
       <div class="opList" id="opList"></div>
       <div class="opStatus" id="opStatus"></div>
       <div class="opSpy" id="opSpyRow"><button id="opSpyBtn" type="button">🕵️ Spy</button></div>
@@ -4639,6 +4702,13 @@ function releaseMyStates(st) {
   const flash = document.createElement("div");
   flash.id = "roundFlash"; flash.setAttribute("role", "status");
   document.body.appendChild(flash);
+  // v9 Diplomacy pact-break alert: one whole-screen red fade + siren + announcement
+  const pactAlert = document.createElement("div");
+  pactAlert.id = "pactAlert"; pactAlert.setAttribute("aria-hidden", "true");
+  document.body.appendChild(pactAlert);
+  const pactAnnounce = document.createElement("div");
+  pactAnnounce.id = "pactAnnounce"; pactAnnounce.setAttribute("role", "alert");
+  document.body.appendChild(pactAnnounce);
   const $ = (id) => panel.querySelector("#" + id);
   const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const cname = (id) => (state && state.countries && state.countries[id] && state.countries[id].name) || ("#" + id);
@@ -4704,7 +4774,55 @@ function releaseMyStates(st) {
     const u = 1 / V.k, now = performance.now();
     const keySet = new Set(pInfo.keyCities || []);
     const capOwner = {};
-    if (!isDiplomacy()) Object.keys(pInfo.capitals || {}).forEach((pid) => { capOwner[pInfo.capitals[pid]] = pid; });   // Diplomacy has no capital mechanic
+    // v9: capitals are visible in Mastermind AND Diplomacy (only Shadow War keeps them secret)
+    if (!pInfo.shadow) Object.keys(pInfo.capitals || {}).forEach((pid) => { const cid = pInfo.capitals[pid]; if (state.owners[cid] === pid) capOwner[cid] = pid; });
+    // v9 Diplomacy: sides serving a pact-breach penalty are highlighted (name + states) while it lasts
+    const roundNow = pInfo.round || 1;
+    const penalizedSideKeys = new Set();
+    Object.keys(pInfo.penalties || {}).forEach((k) => { if (pInfo.penalties[k] >= roundNow) penalizedSideKeys.add(k); });
+    const breakers = [];
+    for (let id = 0; id < total; id++) {
+      const o = state.owners[id];
+      if (!o || !state.players[o] || state.players[o].alive === false) continue;
+      if (penalizedSideKeys.has(sideKeyOf(o))) { if (!breakers.includes(o)) breakers.push(o); }
+    }
+    if (breakers.length) {
+      const pl = 0.5 + 0.5 * Math.sin(now / 240);
+      ctx.save();
+      for (let id = 0; id < total; id++) {
+        const o = state.owners[id];
+        if (!o || !penalizedSideKeys.has(sideKeyOf(o))) continue;
+        const cell = cells[id]; if (!cell) continue;
+        tracePoly(cell.top);
+        ctx.lineJoin = "round";
+        ctx.lineWidth = (lite ? 3.4 : 4.2) * u + (lite ? pl * 1.6 : 0);
+        ctx.strokeStyle = `rgba(255,72,60,${0.62 + 0.38 * pl})`;
+        if (!lite) { ctx.shadowColor = "#ff2a1a"; ctx.shadowBlur = 12; }
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      }
+      // breaker name plate over their capital (or strongest state) - visible to everyone
+      const pid = breakers[0];
+      let anchor = pInfo.capitals && pInfo.capitals[pid];
+      if (anchor === undefined || state.owners[anchor] !== pid) {
+        const own = Object.keys(state.owners).map(Number).filter((c) => state.owners[c] === pid);
+        own.sort((a, b) => (state.troops[b] || 0) - (state.troops[a] || 0));
+        anchor = own[0];
+      }
+      if (anchor !== undefined) {
+        const { x, y } = territoryPos(anchor);
+        const fs = 11.5 * u, txt = `⚠️ ${pnameOf(pid)} — no new troops`;
+        ctx.font = `800 ${fs}px Inter, Arial, sans-serif`;
+        const tw = ctx.measureText(txt).width, bw = tw + 16 * u, bh = 22 * u;
+        const px = x, py = y + (lite ? 40 : 34) * u;
+        pill(px, py, bw, bh);
+        ctx.fillStyle = "rgba(92,10,8,.95)"; ctx.fill();
+        ctx.lineWidth = 1.6 * u; ctx.strokeStyle = "rgba(255,130,110,.95)"; ctx.stroke();
+        ctx.fillStyle = "#ffe9e2"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(txt, px, py + 0.5 * u);
+      }
+      ctx.restore();
+    }
     // queued orders (mine only - opponents' orders stay hidden until resolution)
     pOrders.forEach((o) => {
       if (o.from === undefined || o.to === undefined || !state.countries[o.from] || !state.countries[o.to]) return;
@@ -4774,6 +4892,29 @@ function releaseMyStates(st) {
         ctx.fillStyle = "rgba(120,80,10,.85)"; ctx.fill();
       }
       ctx.restore();
+    }
+    // v9: leader crown - the leader (most states at round start, then most troops)
+    // is marked on their capital state (Diplomacy/Mastermind/Shadow War alike)
+    const leaderPid = pInfo.leader;
+    if (leaderPid && state.players[leaderPid] && state.players[leaderPid].alive !== false) {
+      let lid = pInfo.capitals && pInfo.capitals[leaderPid];
+      if (lid === undefined || state.owners[lid] !== leaderPid) {
+        const own = Object.keys(state.owners).map(Number).filter((c) => state.owners[c] === leaderPid);
+        own.sort((a, b) => (state.troops[b] || 0) - (state.troops[a] || 0));
+        lid = own[0];
+      }
+      if (lid !== undefined && typeof lid === "number") {
+        const { x, y } = territoryPos(lid);
+        const cx = x, cy = y + 2 * u - (lite ? 22 : 17) * u - 17 * u;
+        ctx.save();
+        ctx.beginPath(); ctx.arc(cx, cy, 9.6 * u, 0, 6.283);
+        ctx.fillStyle = "rgba(30,22,6,.94)"; ctx.fill();
+        ctx.lineWidth = 2.2 * u; ctx.strokeStyle = "#ffd76a"; ctx.stroke();
+        ctx.font = `${12 * u}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText("👑", cx, cy + 0.5 * u);
+        ctx.restore();
+      }
     }
     // Shadow War: states revealed by a spy this round get a cyan eye marker
     if (pInfo.shadow) {
@@ -4895,10 +5036,16 @@ function releaseMyStates(st) {
       const totalN = Object.keys(state.owners || {}).length;
       const need = pInfo.winStates || Math.ceil(totalN / 2);
       hold = `🕊️ Your states <b>${mineN}</b> · win by holding <b>${need}</b> of ${totalN} states at the end of a round`;
+      const myDipCap = pInfo.capitals && pInfo.capitals[myId];
+      if (myDipCap !== undefined) hold += `<br><span class="opCapView">👑 Capital: <b>${escHtml(cname(myDipCap))}</b></span> (visible; no effect on growth, elimination or winning)`;
       if (p.round <= (pInfo.protectionRounds || 3)) hold += `<br>🛡️ Expansion rounds — no attacks on other players in rounds 1–${pInfo.protectionRounds || 3}`;
       else hold += `<br>⚔️ Attacks on other players are open · every owned state gains +2 each round (max 30)`;
       if (eliminatedMe) hold += `<br><span class="warn">☠️ You lost all your states — you are eliminated and watching the diplomacy.</span>`;
-      else if (pInfo.peace && pInfo.peace.penaltyRound === p.round) hold += `<br><span class="warn">⚠️ Your side broke a peace pact: no growth at the end of this round.</span>`;
+      else if (pInfo.peace && pInfo.peace.penaltyRound === p.round) {
+        const until = pInfo.peace.penaltyUntil || pInfo.peace.penaltyRound;
+        const left = Math.max(1, until - p.round + 1);
+        hold += `<br><span class="warn">⚠️ Your side broke a peace pact: no new troops (no growth, no prizes) for ${left} more round${left === 1 ? "" : "s"}.</span>`;
+      }
     } else if (sh) {
       // Shadow War: capital, spies, expansion phase
       const capTxt = (pInfo.myCapital !== null && pInfo.myCapital !== undefined && state.countries[pInfo.myCapital])
@@ -4920,12 +5067,19 @@ function releaseMyStates(st) {
       hold = `🏛️ Key cities <b>${myKeys}/5</b> · streak <b>${streak}/3</b>`;
       if (myKeys >= 3 && p.round <= p.maxRounds) hold += ` — hold ${Math.max(1, 3 - streak)} more round${3 - streak === 1 ? "" : "s"} to win!`;
       else hold += " — 3 of 5 wins after 3 rounds";
+      const myCap = pInfo.capitals && pInfo.capitals[myId];
+      if (myCap !== undefined) hold += `<br><span class="opCapView">👑 Capital: <b>${escHtml(cname(myCap))}</b></span> · +4 growth, connected states +2`;
       // warn about a rival's streak
       Object.keys(kh).forEach((side) => {
         if (side === mySide || !kh[side] || kh[side].streak < 1) return;
         if (kh[side].streak >= 2) hold += `<br><span class="warn">⚠️ ${escHtml(sideNames(side, (p.lastResult && p.lastResult.scores && p.lastResult.scores[side] && p.lastResult.scores[side].players) || []))} has a ${kh[side].streak}-round streak (${kh[side].keyCities} key cities)!</span>`;
       });
     }
+    // v9 prizes: who is the leader right now and what captures pay
+    if (pInfo.leader && state.players[pInfo.leader] && state.players[pInfo.leader].alive !== false) {
+      hold += `<br><span class="opLeader">👑 Leader: ${escHtml(pnameOf(pInfo.leader))}</span> — capture a state from them for +5 troops immediately`;
+    } else hold += `<br><span class="opLeader">👑 Leader: nobody (tied)</span>`;
+    hold += `<br>🎁 Capture a state from a player or bot: +2 extra troops on your capital next round (stacks with the bounty)`;
     $("opHold").innerHTML = hold;
     // Shadow War capital picker (round 1, before locking in)
     const capBox = $("opCapBox");
@@ -4935,6 +5089,25 @@ function releaseMyStates(st) {
       capBox.innerHTML = `<div class="opCapLbl">👑 Pick your secret capital — only you and your team see it</div><div class="opCapBtns">` +
         ownIds.map((c) => `<button type="button" class="opCapBtn${pInfo.myCapital === c ? " on" : ""}" data-cap="${c}">${pInfo.myCapital === c ? "★ " : ""}${escHtml(cname(c))}</button>`).join("") + `</div>`;
     } else if (capBox.style.display !== "none" || capBox.innerHTML) { capBox.style.display = "none"; capBox.innerHTML = ""; }
+    // v9: Mastermind / Diplomacy - once-per-match manual Move Capital (free action, confirmed)
+    const moveBox = $("opMoveCap");
+    if (playing && !sh) {
+      moveBox.style.display = "flex";
+      const usedMove = (pInfo.capitalMoves || []).includes(myId);
+      const myCapId = pInfo.capitals && pInfo.capitals[myId];
+      let mh = `<div class="mcLbl">👑 Capital: ${myCapId !== undefined ? escHtml(cname(myCapId)) : "—"}</div>`;
+      if (usedMove) mh += `<div class="mcHint">Your one manual capital move this match is used.</div>`;
+      else if (pLocked) mh += `<div class="mcHint">Orders are locked in — move the capital during the next planning phase.</div>`;
+      else if (!active) mh += `<div class="mcHint">You can move the capital during planning.</div>`;
+      else if (!pMoveCapMode) mh += `<button type="button" class="mcBtn" id="mcOpen">👑 Move Capital <span style="opacity:.75;font-weight:500">(once per match, free)</span></button>`;
+      else {
+        const ownIds = Object.keys(state.owners).map(Number).filter((c) => state.owners[c] === myId && c !== myCapId);
+        mh += `<div class="mcHint">Pick your new capital — costs no order, applies before combat. You will be asked to confirm.</div>`;
+        mh += `<div class="mcList">` + ownIds.map((c) => `<button type="button" class="opCapBtn" data-movecap="${c}">${escHtml(cname(c))}</button>`).join("") + `</div>`;
+        mh += `<button type="button" class="mcBtn" id="mcCancel">Cancel</button>`;
+      }
+      moveBox.innerHTML = mh;
+    } else if (moveBox.style.display !== "none" || moveBox.innerHTML) { moveBox.style.display = "none"; moveBox.innerHTML = ""; pMoveCapMode = false; }
     // Shadow War spy button
     const spyRow = $("opSpyRow"), spyBtn = $("opSpyBtn");
     if (sh && playing) {
@@ -5103,6 +5276,28 @@ function releaseMyStates(st) {
     socket.emit("chooseCapital", { roomId, state: id });
     flashNote(`👑 Choosing ${cname(id)} as your secret capital…`);
   });
+  // v9 Mastermind / Diplomacy: Move Capital button, state picker and confirmation
+  $("opMoveCap").addEventListener("click", (e) => {
+    const open = e.target.closest ? e.target.closest("#mcOpen") : null;
+    const cancel = e.target.closest ? e.target.closest("#mcCancel") : null;
+    const pick = e.target.closest ? e.target.closest("[data-movecap]") : null;
+    if (open) {
+      if (pLocked || pLockedTry || gamePhase !== "play" || !state.planned || !state.planned.roundEndsAt) return;
+      SFX.click(); pMoveCapMode = true; if (typeof draw === "function") draw(); renderPanel();
+      return;
+    }
+    if (cancel) { pMoveCapMode = false; SFX.click(); flashNote("Capital move cancelled."); draw(); renderPanel(); return; }
+    if (!pick || !socket || !roomId || !state.planned) return;
+    const id = Number(pick.dataset.movecap);
+    if (!Number.isInteger(id)) return;
+    const ok = window.confirm(`Move your capital to ${cname(id)}?\n\nThis costs no order, applies before combat, and can only be done ONCE per match.`);
+    if (!ok) { flashNote("Capital move cancelled."); return; }
+    pMoveCapMode = false;
+    SFX.select();
+    socket.emit("moveCapital", { roomId, state: id });
+    flashNote(`👑 Moving your capital to ${cname(id)}…`);
+    renderPanel(); draw();
+  });
   // Shadow War: toggle spy targeting mode
   $("opSpyBtn").onclick = () => {
     if (!isPlanned() || !state.planned || !state.planned.shadow) return;
@@ -5148,8 +5343,11 @@ function releaseMyStates(st) {
     const lines = [];
     const evs = (result && result.events) || [];
     const mineCap = [], mineLost = [], mineRepel = [], mineHeld = [], mineReinf = [], mineClash = [];
+    let myBounty = 0, myReward = 0;
+    const otherRewards = [];
     evs.forEach((e) => {
       if (e.t === "attack") {
+        if (e.owner === myId && e.outcome === "captured" && e.bounty > 0) myBounty += e.bounty;
         if (e.owner === myId && e.outcome === "captured") mineCap.push(cname(e.to));
         else if (e.owner === myId && e.outcome === "joined") mineCap.push(`${cname(e.to)} (joined)`);
         else if (e.owner === myId && e.outcome === "repelled") mineRepel.push(`${cname(e.to)} (${e.amount} vs ${e.defenders})`);
@@ -5173,8 +5371,26 @@ function releaseMyStates(st) {
       } else if (e.t === "capital") {
         if (e.player === myId) lines.push(["bad", `👑 Your capital fell — moved to ${cname(e.to)}.`]);
         else lines.push(["info", `${pnameOf(e.player)}'s capital moved to ${cname(e.to)}.`]);
+      } else if (e.t === "captureReward" && e.bonus > 0) {
+        if (e.owner === myId) myReward += e.bonus;
+        else otherRewards.push({ owner: e.owner, bonus: e.bonus, state: e.state });
       }
     });
+    // v9 prizes: leader bounty (+5 on the captured state, already included in the
+    // reported troopsAfter) and capture rewards (+2 per enemy state next round)
+    if (myBounty > 0) lines.push(["good", `👑 Leader bounty: +${myBounty} troops on your captured state${myBounty > 5 ? "s" : ""} immediately!`]);
+    if (myReward > 0) lines.push(["good", `🎁 Capture reward: +${myReward} extra troops will be added to your capital next round (30 cap).`]);
+    otherRewards.forEach((r) => {
+      if (isDiplomacy() || !pInfo.shadow) {
+        const where = (r.state !== undefined && r.state !== null && state.countries && state.countries[r.state]) ? ` on ${cname(r.state)}` : "";
+        lines.push(["info", `🎁 ${pnameOf(r.owner)} earned +${r.bonus} capture-reward troops${where} next round.`]);
+      } else if (r.state === undefined || r.state === null) {
+        lines.push(["info", `🎁 ${pnameOf(r.owner)} earned +${r.bonus} capture-reward troops next round.`]);
+      }
+    });
+    if (result && result.leaderAtStart && state.players && state.players[result.leaderAtStart]) {
+      lines.push(["info", `👑 Leader at round start: ${pnameOf(result.leaderAtStart)} (capturing their state paid +5 troops).`]);
+    }
     if (mineClash.length) lines.push(["info", `⚔ Border clash — ${mineClash.join(" · ")}`]);
     if (mineReinf.length) lines.push(["good", `➕ Reinforced: ${mineReinf.join(", ")}`]);
     if (mineCap.length) lines.push(["good", `🏴 Captured: ${mineCap.join(", ")}`]);
@@ -5195,12 +5411,14 @@ function releaseMyStates(st) {
       const label = (k) => sideNames(k, playersOfSide(k));
       ((result && result.pactEvents) || []).forEach((e) => {
         if (e.t === "broken") {
-          if (e.breaker === mySide) lines.push(["bad", `💥 Your side broke the peace pact with ${label(e.victim)} by attacking ${cname(e.state)}${e.by && e.by !== myId ? " (" + pnameOf(e.by) + ")" : ""} — your side gains no growth at the end of round ${e.penaltyRound}.`]);
-          else if (e.victim === mySide) lines.push(["bad", `💥 ${label(e.breaker)} broke your peace pact by attacking ${cname(e.state)}${e.by ? " (" + pnameOf(e.by) + ")" : ""} — they gain no growth at the end of round ${e.penaltyRound}.`]);
-          else lines.push(["info", `💥 ${label(e.breaker)} broke a peace pact with ${label(e.victim)} at ${cname(e.state)} — ${label(e.breaker)} gains no growth at the end of round ${e.penaltyRound}.`]);
+          const until = e.penaltyUntil || (e.round + 2);
+          if (e.breaker === mySide) lines.push(["bad", `💥 Your side broke the peace pact with ${label(e.victim)} by attacking ${cname(e.state)}${e.by && e.by !== myId ? " (" + pnameOf(e.by) + ")" : ""} — NO new troops (no growth, no prizes) for 2 rounds: rounds ${e.penaltyRound}–${until}.`]);
+          else if (e.victim === mySide) lines.push(["bad", `💥 ${label(e.breaker)} broke your peace pact by attacking ${cname(e.state)}${e.by ? " (" + pnameOf(e.by) + ")" : ""} — they get no new troops for 2 rounds (rounds ${e.penaltyRound}–${until}).`]);
+          else lines.push(["info", `⚠️ ${label(e.breaker)} broke the peace pact with ${label(e.victim)} at ${cname(e.state)} — ${label(e.breaker)} gets no new troops for 2 rounds (rounds ${e.penaltyRound}–${until}).`]);
         } else if (e.t === "penalty") {
-          if (e.side === mySide) lines.push(["bad", `⚠️ Pact breach penalty: your side gained no growth at the end of this round.`]);
-          else lines.push(["info", `⚠️ ${label(e.side)} gained no growth this round (pact breach penalty).`]);
+          const left = e.roundsLeft || 1;
+          if (e.side === mySide) lines.push(["bad", `⚠️ Pact breach penalty: your side got no new troops (no growth, no prizes) this round — ${left} penalised round${left === 1 ? "" : "s"} left.`]);
+          else lines.push(["info", `⚠️ ${label(e.side)} got no new troops this round (pact breach penalty, ${left} round${left === 1 ? "" : "s"} left).`]);
         } else if (e.t === "expired") {
           lines.push(["info", `🕊️ Peace pact between ${label(e.a)} and ${label(e.b)} expired.`]);
         } else if (e.t === "ended") {
@@ -5272,10 +5490,33 @@ function releaseMyStates(st) {
       pLockedBy = Array.isArray(d.locked) ? d.locked : [];
       renderPanel();
     });
+    // v9 Diplomacy: a public pact breach triggers one whole-screen red fade,
+    // a siren and an announcement visible to everyone (deduped so it happens
+    // once per breach on this client).
+    function showPactAlert(ev) {
+      const key = `${ev.round}:${ev.breaker}:${ev.state}`;
+      if (pAlertedBreaks.has(key)) return;
+      pAlertedBreaks.add(key);
+      const breakerName = state && state.players && state.players[ev.by] ? state.players[ev.by].name : "A side";
+      const victimName = sideLabel(ev.victim);
+      pactAlert.classList.add("show");
+      pactAnnounce.textContent = `⚠️ ${breakerName} broke the peace pact with ${victimName}! No new troops for 2 rounds`;
+      pactAnnounce.classList.add("show");
+      SFX.siren();
+      if (pAnnounceTimer) clearTimeout(pAnnounceTimer);
+      pAnnounceTimer = setTimeout(() => {
+        pactAlert.classList.remove("show");
+        pactAnnounce.classList.remove("show");
+      }, 1000);
+      renderPanel(); draw();
+    }
     socket.on("roundResolved", (d) => {
       if (!isPlanned() || !d || !d.result) return;
       pSpyMode = false;
       showFlash(d.round, d.result);
+      if (d.result && Array.isArray(d.result.pactEvents)) {
+        d.result.pactEvents.forEach((e) => { if (e.t === "broken") showPactAlert(e); });
+      }
       renderPanel();
     });
     // Shadow War: spy result (only sent to the player who used the spy)
@@ -5290,10 +5531,22 @@ function releaseMyStates(st) {
       }
       renderPanel(); draw();
     });
-    // Shadow War: secret capital pick acknowledgement
+    // Shadow War: secret capital pick acknowledgement / v9 Move Capital result
     socket.on("capitalResult", (d) => {
       if (!isPlanned()) return;
-      if (d && d.ok) {
+      if (!d) return;
+      if (d.action === "move") {
+        if (d.ok) {
+          SFX.select();
+          flashNote(`👑 Capital moved to ${cname(d.state)} — applies before combat this round.`);
+        } else {
+          SFX.denied();
+          flashNote("⚠️ " + ((d && d.message) || "Capital move failed."));
+        }
+        renderPanel(); draw();
+        return;
+      }
+      if (d.ok) {
         SFX.select();
         flashNote(`👑 Secret capital set: ${cname(d.state)} — only you and your team can see it.`);
       } else {
@@ -5333,6 +5586,9 @@ function releaseMyStates(st) {
         else if (mine(d.b)) flashNote(`🚫 You declined ${sideLabel(d.a)}'s peace proposal.`);
       } else if (d.t === "ended") {
         if (mine(d.a) || mine(d.b)) flashNote(`🕊️ Your peace pact with ${sideLabel(mine(d.a) ? d.b : d.a)} ended — that side was eliminated.`);
+      } else if (d.t === "broken") {
+        // a public breach: the whole screen flashes red + siren + announcement
+        showPactAlert(d);
       }
       renderPanel(); draw();
     });
@@ -5371,7 +5627,10 @@ function releaseMyStates(st) {
       pInfo = Object.assign(pInfo, {
         round: ps.round, maxRounds: ps.maxRounds, maxOrders: ps.maxOrders, endsAt: ps.roundEndsAt || 0, skew: 0,
         keyCities: ps.keyCities || [], capitals: ps.capitals || {}, keyHold: ps.keyHold || {}, protectionRounds: ps.protectionRounds || 3,
-        peace: ps.peace || null, winStates: ps.winStates || 0
+        peace: ps.peace || null, winStates: ps.winStates || 0,
+        capitalMoves: Array.isArray(ps.capitalMoves) ? ps.capitalMoves : [],
+        leader: ps.leader || null,
+        penalties: Object.assign({}, ps.penalties || {})
       });
       syncShadowInfo(ps);
       pRound = ps.round || 1; pLockedBy = ps.locked || [];
@@ -5402,6 +5661,9 @@ function releaseMyStates(st) {
     pInfo.protectionRounds = p.protectionRounds || 3;
     pInfo.peace = p.peace || null;
     pInfo.winStates = p.winStates || 0;
+    pInfo.capitalMoves = Array.isArray(p.capitalMoves) ? p.capitalMoves : [];
+    pInfo.leader = p.leader || null;
+    pInfo.penalties = Object.assign({}, p.penalties || {});
     syncShadowInfo(p);
     pLockedBy = Array.isArray(p.locked) ? p.locked : [];
     if (roundChanged) { pOrders = []; pLocked = false; pLockedTry = false; selected = null; pSpyMode = false; }
