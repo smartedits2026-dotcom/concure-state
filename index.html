@@ -5106,9 +5106,11 @@ function releaseMyStates(st) {
       ctx.restore();
     }
     // v9: leader crown - the leader (most states at round start, then most troops)
-    // is marked on their capital state (Diplomacy/Mastermind/Shadow War alike)
+    // is marked on their capital state. In Shadow War this is hidden: showing
+    // it would reveal the leader's secret capital (fog of war). The leader is
+    // still announced in the panel ("Leader: X").
     const leaderPid = pInfo.leader;
-    if (leaderPid && state.players[leaderPid] && state.players[leaderPid].alive !== false) {
+    if (!(pInfo && pInfo.shadow) && leaderPid && state.players[leaderPid] && state.players[leaderPid].alive !== false) {
       let lid = pInfo.capitals && pInfo.capitals[leaderPid];
       if (lid === undefined || state.owners[lid] !== leaderPid) {
         const own = Object.keys(state.owners).map(Number).filter((c) => state.owners[c] === leaderPid);
