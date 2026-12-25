@@ -1324,9 +1324,9 @@ function moveCapital(game, pid, stateId) {
   if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is fixed for this round." };
   // Hard once-per-match cap: the same flag blocks a second move in every mode.
   if (p.capitalMoves && p.capitalMoves[pid]) return { ok: false, message: "You can only move your capital once per match." };
-  // Shadow War: the secret capital is chosen in round 1 (via the round-1 picker).
-  // You may then move it once from round 2 onward; it stays hidden from opponents.
-  if (rules.hiddenCapital && p.round === 1) return { ok: false, message: "Choose your secret capital in round 1 first — you can move it once afterwards." };
+  // Shadow War: the secret capital is auto-assigned in round 1 (by itself);
+  // the player may move it ONCE in any round (including round 1). It stays hidden.
+  // The hard once-per-match cap is enforced by p.capitalMoves above.
   const id = Number(stateId);
   if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.countries, id) || game.owners[id] !== pid) {
     return { ok: false, message: "Your new capital must be one of your own states." };
@@ -1921,6 +1921,9 @@ function maybeAutoResolve(game) {
 function startPlannedGame(game) {
   const p = game.planned, rules = game.rules;
   p.round = 1;
+  // Shadow War: the secret capital is auto-assigned in round 1 by itself
+  // (no manual pick required); the player can then move it once in any round.
+  if (rules.hiddenCapital) ensureShadowCapitals(game, null);
   p.orders = {};
   p.locked = new Set();
   p.roundTradeOffers = {};
