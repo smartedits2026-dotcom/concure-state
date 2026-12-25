@@ -40,6 +40,42 @@ const firebaseState = { admin: null, db: null, initError: null };
   }
 })();
 
+// ---- Process safety nets ---------------------------------------------------
+// Log with room/mode/socket context instead of silently crashing the whole
+// server (and every in-memory match). Common throw points are wrapped at the
+// source (game loop, socket handlers); this is the last-resort net.
+function logServerError(context, err) {
+  const room = context && context.roomId ? " room=" + context.roomId : "";
+  const mode = context && context.gameMode ? " mode=" + context.gameMode : "";
+  const socketId = context && context.socketId ? " socket=" + context.socketId : "";
+  console.error("SERVER ERROR" + room + mode + socketId + ":", err && err.stack ? err.stack : err);
+}
+process.on("uncaughtException", (err) => {
+  logServerError({ socketId: null, roomId: null, gameMode: null }, err);
+  // A corrupt process can't be trusted to keep running matches. Stop accepting
+  // new work so Render replaces the container. In-memory matches are lost on
+  // restart - clients are told via the gameLost path and a "Return to menu" button.
+  try { io.close(); } catch (_) {}
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason, promise) => {
+  logServerError({ socketId: null, roomId: null, gameMode: null }, new Error(String(reason)));
+});
+
+// Run a socket handler body with a safety net: any throw is logged (room, mode,
+// socket) and reported to the client as a clear error instead of crashing the
+// whole server process.
+function safeHandler(socket, handler) {
+  return function (payload, ack) {
+    try { handler.call(this, payload, ack); } catch (err) {
+      const raw = payload && typeof payload === "object" ? payload : {};
+      const game = rooms[raw.roomId];
+      logServerError({ socketId: socket.id, roomId: raw.roomId, gameMode: game && game.gameMode }, err);
+      try { socket.emit("error", { message: "The server hit an internal error handling your request. Try again, or return to the menu to start a new match." }); } catch (_) {}
+    }
+  };
+}
+
 const TICK_MS = 1000;          // game tick every 1 second (Rapid)
 const GROWTH_PER_TICK = 1;      // troops gained per tick per territory
 const MAX_TROOPS = 999;
@@ -49,6 +85,20 @@ const MASTERMIND_ROUND_MS = Number(process.env.MASTERMIND_ROUND_MS) > 0 ? Number
 const SHADOW_ROUND_MS = Number(process.env.SHADOW_ROUND_MS) > 0 ? Number(process.env.SHADOW_ROUND_MS) : 40000;
 const DIPLOMACY_ROUND_MS = Number(process.env.DIPLOMACY_ROUND_MS) > 0 ? Number(process.env.DIPLOMACY_ROUND_MS) : 60000;   // Diplomacy round length (60 s)
 const TRADE_TTL_MS = 25000;
+
+// How long a disconnected player's board is left intact before they are
+// eliminated. Long enough for a phone to come back from background or a brief
+// network blip, short enough to keep the match moving. Rejoining within this
+// window cancels the timer and restores the player.
+const DISCONNECT_GRACE_MS = 20000;
+
+// Drop every pending disconnect-elimination timer so a finished game can't
+// resurrect/eliminate a player after it ended (and no timers leak).
+function clearDisconnectTimers(game) {
+  if (!game || !game.disconnectTimers) return;
+  for (const id in game.disconnectTimers) clearTimeout(game.disconnectTimers[id]);
+  game.disconnectTimers = {};
+}
 
 // ---- Troop travel time ----
 // Attacks/reinforcements no longer resolve the instant you click. Troops
@@ -545,7 +595,8 @@ function createGame(roomId, humanSockets, settings, botCount) {
     rulesReady: new Set(),
     rulesTimer: null,
     stats: {},             // per-player captures / conquered / claimed / peak / captured list (server-tracked)
-    recorded: {}           // human player ids whose result was already written to Firebase
+    recorded: {},          // human player ids whose result was already written to Firebase
+    disconnectTimers: {}   // socketId -> timeout id that eliminates a player who stayed gone past DISCONNECT_GRACE_MS
   };
   if (isPlannedMode(settings.gameMode)) initPlannedGame(game);
   initGameStats(game);
@@ -737,6 +788,7 @@ function isPlannedMode(mode) { return plannedRules(mode) !== null; }
 // A "side" is a team in Team Up, or a single player in Free For All.
 function sideKeyOf(game, pid) {
   const p = game.players[pid];
+  if (!p) return String(pid);   // player already left the match: fall back to the id itself
   return game.mode === "teams" && p ? "t" + p.team : pid;
 }
 function isFriendlyOwner(game, playerId, ownerId) {
@@ -1009,6 +1061,8 @@ function plannedPublicView(game, viewerId) {
     keyHold: {},
     protectionRounds: rules.protectionRounds,
     troopCap: rules.troopCap,
+    // who has spent their one manual capital move — your side only
+    capitalMoves: me ? Object.keys(p.capitalMoves || {}).filter((pid) => sideKeyOf(game, pid) === sideKey) : [],
     leader: p.leader || null,   // public: most states (then troops) at round start - never reveals the capital
     lastResult: shadowResultFor(game, p.lastResult, viewerId),
     shadow: true,
@@ -1259,14 +1313,20 @@ function computeLeader(game) {
 // relocation, never refunds or consumes this move: only this function does.
 function moveCapital(game, pid, stateId) {
   const p = game.planned, rules = game.rules;
-  if (!p || !rules || rules.hiddenCapital || rules.fog || !rules.name || (rules.name !== "Mastermind" && rules.name !== "Diplomacy")) {
-    return { ok: false, message: "The capital can only be moved in Mastermind and Diplomacy." };
+  // Capital relocation is a one-time free action in Mastermind, Shadow War and Diplomacy.
+  const movable = rules && (rules.name === "Mastermind" || rules.name === "Diplomacy" || rules.name === "Shadow War");
+  if (!p || !rules || !movable) {
+    return { ok: false, message: "The capital can only be moved in Mastermind, Shadow War and Diplomacy." };
   }
   if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
   const me = game.players[pid];
   if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
   if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is fixed for this round." };
+  // Hard once-per-match cap: the same flag blocks a second move in every mode.
   if (p.capitalMoves && p.capitalMoves[pid]) return { ok: false, message: "You can only move your capital once per match." };
+  // Shadow War: the secret capital is chosen in round 1 (via the round-1 picker).
+  // You may then move it once from round 2 onward; it stays hidden from opponents.
+  if (rules.hiddenCapital && p.round === 1) return { ok: false, message: "Choose your secret capital in round 1 first — you can move it once afterwards." };
   const id = Number(stateId);
   if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.countries, id) || game.owners[id] !== pid) {
     return { ok: false, message: "Your new capital must be one of your own states." };
@@ -1564,6 +1624,7 @@ function plannedEndCheck(game, resolvedRound, scores, keyHold) {
 function finishPlannedGame(game, end, result) {
   if (game.interval) { clearInterval(game.interval); game.interval = null; }
   if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
+  clearDisconnectTimers(game);
   game.phase = "over";
   if (game.planned) { game.planned.roundEndsAt = null; game.planned.locked = new Set(); }
   const winners = end.sideKey ? Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey) : [];
@@ -2206,36 +2267,49 @@ function processArrivals(game) {
 
 function startGameLoop(game) {
   game.interval = setInterval(() => {
-    // growth phase
-    for (const tId in game.troops) {
-      if (game.owners[tId]) {
-        game.troops[tId] = Math.min(MAX_TROOPS, game.troops[tId] + GROWTH_PER_TICK);
+    try {
+      // growth phase
+      for (const tId in game.troops) {
+        if (game.owners[tId]) {
+          game.troops[tId] = Math.min(MAX_TROOPS, game.troops[tId] + GROWTH_PER_TICK);
+        }
       }
-    }
 
-    // bot AI phase
-    Object.values(game.players).forEach((p) => {
-      if (p.isBot && p.alive) {
-        botTakeTurn(game, p.id);
-      }
-    });
-
-    // resolve any troops that have finished traveling this tick
-    processArrivals(game);
-
-    const result = checkGameOver(game);
-    io.to(game.roomId).emit("gameState", serializeState(game));
-
-    if (result) {
-      const winnerIds = result.winners.map((p) => p.id);
-      io.to(game.roomId).emit("gameOver", {
-        winners: winnerIds,
-        names: result.winners.map((p) => p.name),
-        teamMode: game.mode === "teams"
+      // bot AI phase
+      Object.values(game.players).forEach((p) => {
+        if (p.isBot && p.alive) {
+          botTakeTurn(game, p.id);
+        }
       });
-      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
-      clearInterval(game.interval);
-      delete rooms[game.roomId];
+
+      // resolve any troops that have finished traveling this tick
+      processArrivals(game);
+
+      const result = checkGameOver(game);
+      io.to(game.roomId).emit("gameState", serializeState(game));
+
+      if (result) {
+        const winnerIds = result.winners.map((p) => p.id);
+        io.to(game.roomId).emit("gameOver", {
+          winners: winnerIds,
+          names: result.winners.map((p) => p.name),
+          teamMode: game.mode === "teams"
+        });
+        recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+        clearInterval(game.interval);
+        clearDisconnectTimers(game);
+        delete rooms[game.roomId];
+      }
+    } catch (err) {
+      logServerError({ roomId: game && game.roomId, gameMode: game && game.gameMode }, err);
+      // One match's tick threw: stop that match and tell its clients so they
+      // aren't left on a frozen screen. The rest of the server keeps running.
+      try { if (game && game.interval) { clearInterval(game.interval); game.interval = null; } } catch (_) {}
+      if (game) {
+        game.phase = "over";
+        try { io.to(game.roomId).emit("gameError", { message: "This match hit an internal error and was aborted. Return to the menu to start a new one." }); } catch (_) {}
+        try { delete rooms[game.roomId]; } catch (_) {}
+      }
     }
   }, TICK_MS);
 }
@@ -2736,15 +2810,15 @@ io.on("connection", (socket) => {
   }
 
   // ---- Surrender (the player is recorded as a loss right away) ----
-  socket.on("surrender", (payload) => {
+  socket.on("surrender", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
     if (!game || game.phase !== "play" || !game.players[socket.id]) return;
     afterPlayerSurrender(game, roomId, socket.id);
-  });
+  }));
 
   // ---- Player voluntarily leaves an in-progress game (stays connected) ----
-  socket.on("leaveGame", (payload) => {
+  socket.on("leaveGame", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
     if (!game || !game.players[socket.id]) return;
@@ -2780,10 +2854,10 @@ io.on("connection", (socket) => {
       if (game.rulesTimer) clearTimeout(game.rulesTimer);
       delete rooms[roomId];
     }
-  });
+  }));
 
   // ---- In-game attack/reinforce ----
-  socket.on("attack", (payload) => {
+  socket.on("attack", safeHandler(socket, (payload) => {
     const { roomId, from, to, amount } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || game.phase !== "play") return;
@@ -2792,13 +2866,13 @@ io.on("connection", (socket) => {
     if (game.owners[from] !== socket.id) return;
     if (isPlannedMode(game.gameMode)) return;   // planned modes only move troops through round orders
     resolveAttack(game, from, to, amount);
-  });
+  }));
 
   // ---- Planned-order modes: submit / lock a round's orders ----
   // Orders are validated against the live board, kept secret until the round
   // resolves, and re-validated when the round resolves (so trades or earlier
   // events can't slip an illegal order through).
-  socket.on("submitOrders", (payload) => {
+  socket.on("submitOrders", safeHandler(socket, (payload) => {
     const { roomId, orders, lock } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     const p = game && game.planned;
@@ -2816,10 +2890,10 @@ io.on("connection", (socket) => {
       submitted: Object.keys(p.orders).filter((pid) => game.players[pid] && game.players[pid].alive)
     });
     maybeAutoResolve(game);
-  });
+  }));
 
   // Lock in whatever was submitted (possibly nothing -> pass the round).
-  socket.on("lockOrders", (payload) => {
+  socket.on("lockOrders", safeHandler(socket, (payload) => {
     const { roomId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     const p = game && game.planned;
@@ -2836,10 +2910,10 @@ io.on("connection", (socket) => {
       submitted: Object.keys(p.orders).filter((pid) => game.players[pid] && game.players[pid].alive)
     });
     maybeAutoResolve(game);
-  });
+  }));
 
   // ---- Shadow War: spies (free actions, 3 per player per match) ----
-  socket.on("spyState", (payload) => {
+  socket.on("spyState", safeHandler(socket, (payload) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("spyResult", { ok: false, message: "Spies are only available in Shadow War." }); return; }
@@ -2848,10 +2922,10 @@ io.on("connection", (socket) => {
     socket.emit("spyResult", { ok: true, state: r.state, count: r.count, spiesLeft: r.spiesLeft });
     // the spy's side (and nobody else) learns the count through its gameState
     emitGameState(game);
-  });
+  }));
 
   // ---- Shadow War: secret capital choice during round 1 ----
-  socket.on("chooseCapital", (payload) => {
+  socket.on("chooseCapital", safeHandler(socket, (payload) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "choose", message: "Capitals are only chosen in Shadow War." }); return; }
@@ -2860,10 +2934,10 @@ io.on("connection", (socket) => {
     socket.emit("capitalResult", { ok: true, action: "choose", state: r.state });
     // own side sees the choice; enemies get no capital information
     emitGameState(game);
-  });
+  }));
 
   // ---- Mastermind / Diplomacy: move your capital once per match (free action) ----
-  socket.on("moveCapital", (payload) => {
+  socket.on("moveCapital", safeHandler(socket, (payload) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "move", message: "You can only move your capital during a planned round." }); return; }
@@ -2871,14 +2945,14 @@ io.on("connection", (socket) => {
     if (!r.ok) { socket.emit("capitalResult", { ok: false, action: "move", message: r.message }); return; }
     socket.emit("capitalResult", { ok: true, action: "move", state: r.state, from: r.from });
     emitGameState(game);
-  });
+  }));
 
   // ---- Diplomacy: peace pacts (propose / accept / decline) ----
   // Proposals are answered by any member of the receiving side; a proposal
   // addressed to a bot-controlled side is answered at once, deterministically.
   // Only the two sides involved learn about proposals, signings and expiries -
   // breaches are announced to everyone through the round result.
-  socket.on("proposePact", (payload) => {
+  socket.on("proposePact", safeHandler(socket, (payload) => {
     const { roomId, side } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "propose", message: "Peace pacts are only available in Diplomacy." }); return; }
@@ -2889,9 +2963,9 @@ io.on("connection", (socket) => {
     emitToSides(game, [prop.from, prop.to], "pactUpdate", { t: "proposed", id: prop.id, from: prop.from, to: prop.to, by: prop.by, round: prop.round, bot: !!game.players[socket.id].isBot });
     botPactDecisions(game);        // bots answer immediately (no-op when no bot side is addressed)
     emitGameState(game);
-  });
+  }));
 
-  socket.on("respondPact", (payload) => {
+  socket.on("respondPact", safeHandler(socket, (payload) => {
     const { roomId, id, accept } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "respond", message: "Peace pacts are only available in Diplomacy." }); return; }
@@ -2904,7 +2978,7 @@ io.on("connection", (socket) => {
     socket.emit("pactResult", Object.assign({ ok: true, action: "respond" }, ev));
     emitToSides(game, [pr.a, pr.b], "pactUpdate", ev);
     emitGameState(game);
-  });
+  }));
 
   // ---- State trading (fully server-authoritative relay) ----
   // The server validates and stores every offer, delivers it to the receiver,
@@ -3055,7 +3129,7 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("tradeCancel", (payload) => {
+  socket.on("tradeCancel", safeHandler(socket, (payload) => {
     const { roomId, offerId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !offerId) return;
@@ -3063,9 +3137,9 @@ io.on("connection", (socket) => {
     if (!offer || offer.from !== socket.id) return;   // only the offerer may withdraw it
     dropTradeOffer(game, offer);
     emitTradeUpdate(offer, "cancelled", null);
-  });
+  }));
 
-  socket.on("tradeResponse", (payload) => {
+  socket.on("tradeResponse", safeHandler(socket, (payload) => {
     const { roomId, offerId, accept } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || game.phase !== "play") return;
@@ -3087,7 +3161,7 @@ io.on("connection", (socket) => {
       return;
     }
     finishAcceptedTrade(game, offer);
-  });
+  }));
 
   // ---- Chat relay (server-side, filtered per audience; Firebase "chats/" is no longer used) ----
   // Audiences: "all" = Everyone (Rapid only), "side" = your team in Team Up
@@ -3113,15 +3187,15 @@ io.on("connection", (socket) => {
   };
   const chatWire = (msg) => ({ id: msg.id, from: msg.from, name: msg.name, text: msg.text, audience: msg.audience, to: msg.to || null, ts: msg.ts, round: msg.round || null });
 
-  socket.on("chatHistory", (payload) => {
+  socket.on("chatHistory", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
     if (!game || !game.players[socket.id]) return;
     const messages = (game.chat || []).filter((m) => chatVisibleTo(game, m, socket.id)).slice(-CHAT_HISTORY).map(chatWire);
     socket.emit("chatHistory", { roomId, messages });
-  });
+  }));
 
-  socket.on("chatSend", (payload) => {
+  socket.on("chatSend", safeHandler(socket, (payload) => {
     const raw = payload && typeof payload === "object" ? payload : {};
     const roomId = raw.roomId;
     const game = rooms[roomId];
@@ -3168,29 +3242,90 @@ io.on("connection", (socket) => {
       io.to(msg.from).emit("chatMessage", { roomId, message: wire });
       io.to(msg.to).emit("chatMessage", { roomId, message: wire });
     }
-  });
+  }));
 
-  socket.on("disconnect", () => {
+  // ---- Reconnect / resume: a client whose socket dropped (phone backgrounded,
+  // brief network loss) can ask to rejoin its last room. If the server was
+  // restarted the room is gone (matches live in memory only) - tell the client
+  // clearly so it can show "Return to menu" instead of a frozen screen.
+  // On disconnect a human player is kept on the board for DISCONNECT_GRACE_MS;
+  // rejoining within that window cancels the timer and restores them seamlessly.
+  // Players who do NOT come back are eliminated when their timer expires.
+  const cancelDisconnectTimer = (game, socketId) => {
+    if (game.disconnectTimers && game.disconnectTimers[socketId]) {
+      clearTimeout(game.disconnectTimers[socketId]);
+      delete game.disconnectTimers[socketId];
+    }
+  };
+  const eliminateAfterGrace = (game, socketId) => {
+    if (game.disconnectTimers) delete game.disconnectTimers[socketId];
+    const me = game.players[socketId];
+    if (!me || !me.alive) return;
+    releasePlayerFromBoard(game, socketId);
+    recordDepartureLoss(game, socketId);
+    if (game.planned) {
+      const ended = plannedAfterDeparture(game);
+      if (!ended) emitGameState(game);
+    } else {
+      const result = checkGameOver(game);
+      io.to(game.roomId).emit("gameState", serializeState(game));
+      if (result) {
+        const winnerIds = result.winners.map((p) => p.id);
+        io.to(game.roomId).emit("gameOver", {
+          winners: winnerIds,
+          names: result.winners.map((p) => p.name),
+          teamMode: game.mode === "teams"
+        });
+        recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+        if (game.interval) clearInterval(game.interval);
+        delete rooms[game.roomId];
+      }
+    }
+  };
+  socket.on("resumeGame", safeHandler(socket, (payload) => {
+    const roomId = payload && typeof payload === "object" ? payload.roomId : null;
+    const game = roomId ? rooms[roomId] : null;
+    if (!game || !game.players[socket.id]) {
+      socket.emit("gameLost", { message: "The game server was restarted and your match was lost. Return to the menu to start a new one." });
+      return;
+    }
+    const me = game.players[socket.id];
+    if (!me.alive || !Object.keys(game.owners).some((t) => game.owners[t] === socket.id)) {
+      // they were already eliminated while gone (grace expired): they can't rejoin
+      socket.emit("gameLost", { message: "Your match ended while you were away. Return to the menu to start a new one." });
+      return;
+    }
+    cancelDisconnectTimer(game, socket.id);
+    socket.join(roomId);
+    socket.emit("matchFound", { roomId, playerId: socket.id, state: serializeStateFor(game, socket.id), settings: game.settings, rulesFlow: false, ready: [] });
+    socket.emit("gameState", serializeStateFor(game, socket.id));
+  }));
+
+  socket.on("disconnect", safeHandler(socket, () => {
     removeFromQueue(socket);
     removeSocketFromLobby(socket);
 
     for (const roomId in rooms) {
       const game = rooms[roomId];
-      if (game.players[socket.id]) {
-        // release their territories to neutral instead of ending the game
+      if (!game.players[socket.id]) continue;
+      if (game.phase === "rules") {
+        // Not started yet: drop the player from the ready count immediately.
         releasePlayerFromBoard(game, socket.id);
-        if (game.phase === "rules") {
-          dropHumanFromRules(game, socket);   // disconnected players drop out of the ready count
-        } else {
-          recordDepartureLoss(game, socket.id);
-          if (game.planned) {
-            const ended = plannedAfterDeparture(game);
-            if (!ended) emitGameState(game);
-          }
-        }
+        dropHumanFromRules(game, socket);
+        continue;
       }
+      // In play: keep the board intact and wait for a possible reconnection.
+      // If the player does not come back, eliminate them when the grace ends.
+      if (game.disconnectTimers && game.disconnectTimers[socket.id]) {
+        clearTimeout(game.disconnectTimers[socket.id]);
+      }
+      game.disconnectTimers[socket.id] = setTimeout(() => {
+        eliminateAfterGrace(game, socket.id);
+      }, DISCONNECT_GRACE_MS);
+      // Tell the room that a player has gone so others know (state is unchanged)
+      io.to(roomId).emit("playerAway", { roomId, playerId: socket.id });
     }
-  });
+  }));
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running

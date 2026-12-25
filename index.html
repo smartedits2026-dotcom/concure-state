@@ -720,7 +720,13 @@ const params = new URLSearchParams(location.search);
 const SERVER_URL = params.get("server") || "https://concure-state.onrender.com";
 const SERVER_NOT_CONFIGURED = !params.get("server") && SERVER_URL.includes("YOUR-SERVER-URL");
 
-const socket = SERVER_NOT_CONFIGURED ? null : io(SERVER_URL, { transports: ["websocket"] });
+const socket = SERVER_NOT_CONFIGURED ? null : io(SERVER_URL, {
+  transports: ["websocket"],
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 800,
+  reconnectionDelayMax: 8000
+});
 if (socket) {
   socket.on("connect_error", (err) => {
     const statusNode = document.getElementById("status");
@@ -843,7 +849,7 @@ const GAME_MODE_INFO = {
     rules: [
       "The match starts only when every connected player presses Ready (bots are always ready).",
       "Each round lasts 40 seconds and you can queue up to 3 orders — one per state. Tap your state, then a target, choose how many troops to send and press “Add Order”. Orders stay hidden until the round resolves. Tap 🔒 Lock In to resolve early once everyone has locked in. No trading.",
-      "You start with 2 connected home states. During round 1, secretly choose one of them as your capital (👑) — only you and your team see it. If you do not choose, your safest state is picked for you when round 1 resolves. Your capital can never move.",
+      "You start with 2 connected home states. During round 1, secretly choose one of them as your capital (👑) — only you and your team see it. If you do not choose, your safest state is picked for you when round 1 resolves. From round 2 on you may move your capital once (👑 Move Capital, with a confirmation) — it costs no order and stays hidden. If your capital is captured, you are eliminated at the end of the round; losing it never uses up that one move.",
       "Fog of war: troop counts are shown only on your states, your team's states and every state next to them. Everything else shows only who owns it and “?” for troops — counts are revealed when you capture a state.",
       "Spies: you have 3 spy uses for the whole match (free actions — they do not use an order). Press 🕵️ Spy, then tap any state to learn its exact troop count for that round. Your whole team sees the result; the spied player is not told. Spying the same state twice in one round is wasted, so it is refused.",
       "Attacks only work on neighbouring states: any state whose territory touches the attacking state's territory (even at a single corner), plus the few sea links between islands. Neutral states can always be attacked; enemy states from round 4 on (no attacks on other players in rounds 1–3). Reinforcements can only move between your own or your team's states connected through friendly land.",
@@ -5089,13 +5095,17 @@ function releaseMyStates(st) {
       capBox.innerHTML = `<div class="opCapLbl">👑 Pick your secret capital — only you and your team see it</div><div class="opCapBtns">` +
         ownIds.map((c) => `<button type="button" class="opCapBtn${pInfo.myCapital === c ? " on" : ""}" data-cap="${c}">${pInfo.myCapital === c ? "★ " : ""}${escHtml(cname(c))}</button>`).join("") + `</div>`;
     } else if (capBox.style.display !== "none" || capBox.innerHTML) { capBox.style.display = "none"; capBox.innerHTML = ""; }
-    // v9: Mastermind / Diplomacy - once-per-match manual Move Capital (free action, confirmed)
+    // v9: Mastermind / Diplomacy / Shadow War - once-per-match manual Move
+    // Capital (free action, confirmed). In Shadow War round 1 uses the secret
+    // picker (opCapBox); from round 2 the move box appears.
     const moveBox = $("opMoveCap");
-    if (playing && !sh) {
+    const moveBoxShown = playing && ((!sh) || (sh && p.round > 1 && !pLocked && !pLockedTry && !surrendered));
+    if (moveBoxShown) {
       moveBox.style.display = "flex";
       const usedMove = (pInfo.capitalMoves || []).includes(myId);
       const myCapId = pInfo.capitals && pInfo.capitals[myId];
-      let mh = `<div class="mcLbl">👑 Capital: ${myCapId !== undefined ? escHtml(cname(myCapId)) : "—"}</div>`;
+      const capLabel = sh ? "Secret capital" : "Capital";
+      let mh = `<div class="mcLbl">👑 ${capLabel}: ${myCapId !== undefined && myCapId !== null ? escHtml(cname(myCapId)) : "—"}</div>`;
       if (usedMove) mh += `<div class="mcHint">Your one manual capital move this match is used.</div>`;
       else if (pLocked) mh += `<div class="mcHint">Orders are locked in — move the capital during the next planning phase.</div>`;
       else if (!active) mh += `<div class="mcHint">You can move the capital during planning.</div>`;
@@ -5276,13 +5286,16 @@ function releaseMyStates(st) {
     socket.emit("chooseCapital", { roomId, state: id });
     flashNote(`👑 Choosing ${cname(id)} as your secret capital…`);
   });
-  // v9 Mastermind / Diplomacy: Move Capital button, state picker and confirmation
+  // v9: Move Capital button, state picker and confirmation (Mastermind / Diplomacy / Shadow War from round 2)
   $("opMoveCap").addEventListener("click", (e) => {
     const open = e.target.closest ? e.target.closest("#mcOpen") : null;
     const cancel = e.target.closest ? e.target.closest("#mcCancel") : null;
     const pick = e.target.closest ? e.target.closest("[data-movecap]") : null;
     if (open) {
+      const shNow = !!(state.planned && state.planned.shadow);
       if (pLocked || pLockedTry || gamePhase !== "play" || !state.planned || !state.planned.roundEndsAt) return;
+      // Shadow War round 1: the secret capital is chosen with the picker, not moved.
+      if (shNow && state.planned.round <= 1) return;
       SFX.click(); pMoveCapMode = true; if (typeof draw === "function") draw(); renderPanel();
       return;
     }
@@ -5290,7 +5303,10 @@ function releaseMyStates(st) {
     if (!pick || !socket || !roomId || !state.planned) return;
     const id = Number(pick.dataset.movecap);
     if (!Number.isInteger(id)) return;
-    const ok = window.confirm(`Move your capital to ${cname(id)}?\n\nThis costs no order, applies before combat, and can only be done ONCE per match.`);
+    const shNow = !!(state.planned.shadow);
+    const ok = window.confirm(shNow
+      ? `Move your secret capital to ${cname(id)}?\n\nThis costs no order, stays hidden, applies before combat, and can only be done ONCE per match.`
+      : `Move your capital to ${cname(id)}?\n\nThis costs no order, applies before combat, and can only be done ONCE per match.`);
     if (!ok) { flashNote("Capital move cancelled."); return; }
     pMoveCapMode = false;
     SFX.select();
