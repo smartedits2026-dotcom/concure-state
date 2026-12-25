@@ -809,9 +809,19 @@ function initPlannedGame(game) {
   game.rules = rules;
   game.capitals = {};   // playerId -> state id. Hidden-capital modes: only set once picked (round 1)
   if (!rules.hiddenCapital) {
-    for (const pid in game.players) {
-      const owned = Object.keys(game.owners).map(Number).find((c) => game.owners[c] === pid);
-      if (owned !== undefined) game.capitals[pid] = owned;
+    if (game.mode === "teams") {
+      // Team Up: every teammate shares ONE capital per team.
+      const teams = new Set(Object.values(game.players).map((pl) => pl.team));
+      for (const tm of teams) {
+        const mates = Object.keys(game.players).filter((pid) => game.players[pid].team === tm);
+        const owned = Object.keys(game.owners).map(Number).find((c) => mates.includes(game.owners[c]));
+        if (owned !== undefined) for (const pid of mates) game.capitals[pid] = owned;
+      }
+    } else {
+      for (const pid in game.players) {
+        const owned = Object.keys(game.owners).map(Number).find((c) => game.owners[c] === pid);
+        if (owned !== undefined) game.capitals[pid] = owned;
+      }
     }
   }
   const spiesLeft = {};
@@ -1028,7 +1038,7 @@ function plannedPublicView(game, viewerId) {
       keyHold: JSON.parse(JSON.stringify(p.keyHold || {})),
       protectionRounds: rules.protectionRounds,
       troopCap: rules.troopCap,
-      capitalMoves: Object.keys(p.capitalMoves || {}).filter((pid) => game.players[pid]),
+      capitalMoves: Object.keys(p.capitalMoves || {}).filter((pid) => game.players[pid] && sideKeyOf(game, pid) === sideKeyOf(game, viewerId)),
       leader: p.leader || null,
       lastResult: plannedResultFor(game, p.lastResult, viewerId)
     };
@@ -1210,6 +1220,26 @@ function validatePlannedOrders(game, playerId, rawOrders) {
 function ensureCapitals(game, events) {
   if (!game.capitals) return;
   if (game.rules && game.rules.hiddenCapital) return;   // Shadow War: capitals never relocate (their loss eliminates you)
+  if (game.mode === "teams") {
+    // Team Up: each team shares ONE capital; relocate together.
+    const teams = new Set(Object.values(game.players).map((pl) => pl.team));
+    for (const tm of teams) {
+      const mates = Object.keys(game.players).filter((pid) => game.players[pid].team === tm);
+      const cur = mates.map((pid) => game.capitals[pid]).find((c) => c !== undefined);
+      const owned = Object.keys(game.owners).filter((c) => mates.includes(game.owners[c])).map(Number);
+      if (!owned.length) { for (const pid of mates) delete game.capitals[pid]; continue; }
+      if (cur === undefined || !owned.includes(cur)) {
+        let best = owned[0];
+        for (const c of owned) if ((game.troops[c] || 0) > (game.troops[best] || 0)) best = c;
+        for (const pid of mates) game.capitals[pid] = best;
+        if (events && cur !== undefined) for (const pid of mates) events.push({ t: "capital", player: pid, from: cur, to: best });
+      } else {
+        // keep shared
+        for (const pid of mates) game.capitals[pid] = cur;
+      }
+    }
+    return;
+  }
   for (const pid in game.players) {
     const owned = Object.keys(game.owners).filter((c) => game.owners[c] === pid).map(Number);
     if (!owned.length) { delete game.capitals[pid]; continue; }
@@ -1241,6 +1271,31 @@ function autoPickShadowCapital(game, pid) {
 // Round 1 (or any missing capital): everyone must have a capital before combat.
 function ensureShadowCapitals(game, events) {
   if (!game.rules || !game.rules.hiddenCapital) return;
+  if (game.mode === "teams") {
+    const teams = new Set(Object.values(game.players).map((pl) => pl.team));
+    for (const tm of teams) {
+      const mates = Object.keys(game.players).filter((pid) => game.players[pid].team === tm && game.players[pid].alive);
+      if (!mates.length) continue;
+      const cur = mates.map((pid) => game.capitals[pid]).find((c) => c !== undefined);
+      if (cur !== undefined && mates.some((pid) => game.capitals[pid] === cur && game.owners[cur] === pid)) {
+        for (const pid of mates) game.capitals[pid] = cur;
+        continue;
+      }
+      // pick once for the team
+      const owned = Object.keys(game.owners).filter((s) => mates.includes(game.owners[s])).map(Number);
+      if (!owned.length) { for (const pid of mates) delete game.capitals[pid]; continue; }
+      let best = owned[0], bestScore = -Infinity;
+      for (const s of owned) {
+        const nbs = game.adjacency[s] || [];
+        const neutral = nbs.filter((n) => !game.owners[n]).length;
+        const enemy = nbs.filter((n) => game.owners[n] && !isFriendlyOwner(game, mates[0], game.owners[n])).length;
+        const sc = neutral * 10 - enemy * 20 + (game.troops[s] || 0) - s * 0.001;
+        if (sc > bestScore) { bestScore = sc; best = s; }
+      }
+      for (const pid of mates) game.capitals[pid] = best;
+    }
+    return;
+  }
   for (const pid in game.players) {
     const pl = game.players[pid];
     if (!pl.alive) continue;
@@ -1278,14 +1333,20 @@ function shadowSpy(game, pid, stateId) {
 function shadowChooseCapital(game, pid, stateId) {
   const p = game.planned, rules = game.rules;
   if (!p || !rules || !rules.hiddenCapital) return { ok: false, message: "Capitals are chosen automatically in this mode." };
-  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving — try again next round." };
+  if (game.phase !== "play" || p.resolving) return { ok: false, message: "The round is resolving - try again next round." };
   if (p.round !== 1) return { ok: false, message: "Your capital can only be chosen during round 1." };
   const me = game.players[pid];
   if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
   if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is set." };
   const id = Number(stateId);
   if (!Number.isInteger(id) || game.owners[id] !== pid) return { ok: false, message: "Your capital must be one of your own states." };
-  game.capitals[pid] = id;
+  // Team Up: the whole team shares this capital.
+  if (game.mode === "teams") {
+    const mates = Object.keys(game.players).filter((p) => game.players[p].team === me.team);
+    for (const m of mates) game.capitals[m] = id;
+  } else {
+    game.capitals[pid] = id;
+  }
   return { ok: true, state: id };
 }
 
@@ -1323,17 +1384,18 @@ function moveCapital(game, pid, stateId) {
   if (!me || !me.alive) return { ok: false, message: "You are eliminated." };
   if (p.locked.has(pid)) return { ok: false, message: "You already locked in — your capital is fixed for this round." };
   // Hard once-per-match cap: the same flag blocks a second move in every mode.
-  if (p.capitalMoves && p.capitalMoves[pid]) return { ok: false, message: "You can only move your capital once per match." };
+  const _mates = game.mode === "teams" ? Object.keys(game.players).filter((pp) => game.players[pp].team === me.team) : [pid];
+  if (_mates.some((m) => p.capitalMoves && p.capitalMoves[m])) return { ok: false, message: "You can only move your capital once per match." };
   // Shadow War: the secret capital is auto-assigned in round 1 (by itself);
   // the player may move it ONCE in any round (including round 1). It stays hidden.
   // The hard once-per-match cap is enforced by p.capitalMoves above.
   const id = Number(stateId);
-  if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.countries, id) || game.owners[id] !== pid) {
+  if (!Number.isInteger(id) || !Object.prototype.hasOwnProperty.call(game.countries, id) || !_mates.includes(game.owners[id])) {
     return { ok: false, message: "Your new capital must be one of your own states." };
   }
-  if (game.capitals[pid] === id) return { ok: false, message: `${game.countries[id].name} is already your capital.` };
+  if (_mates.every((m) => game.capitals[m] === id)) return { ok: false, message: `${game.countries[id].name} is already your capital.` };
   const from = game.capitals[pid];
-  game.capitals[pid] = id;
+  for (const m of _mates) game.capitals[m] = id;
   if (!p.capitalMoves) p.capitalMoves = {};
   p.capitalMoves[pid] = true;
   return { ok: true, state: id, from: from === undefined ? null : from };

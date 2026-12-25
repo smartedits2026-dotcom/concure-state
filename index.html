@@ -5310,7 +5310,8 @@ function releaseMyStates(st) {
     const moveBoxShown = playing && ((!sh) || (sh && !pLocked && !pLockedTry && !surrendered));
     if (moveBoxShown) {
       moveBox.style.display = "flex";
-      const usedMove = (pInfo.capitalMoves || []).includes(myId);
+      const isTeams = !!(state && (state.mode === "teams" || (state.settings && state.settings.mode === "teams")));
+      const usedMove = isTeams ? (pInfo.capitalMoves || []).length > 0 : (pInfo.capitalMoves || []).includes(myId);
       const myCapId = pInfo.capitals && pInfo.capitals[myId];
       const capLabel = sh ? "Secret capital" : "Capital";
       let mh = `<div class="mcLbl">👑 ${capLabel}: ${myCapId !== undefined && myCapId !== null ? escHtml(cname(myCapId)) : "—"}</div>`;
