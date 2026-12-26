@@ -6,11 +6,6 @@ const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
 
-// Europe map data (real geographic regions, shared with client)
-const EuropeMap = require("./europe-map");
-const EUROPE_SETS = EuropeMap.EUROPE_SETS;
-const EUROPE_COUNTS = EuropeMap.EUROPE_COUNTS;
-
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
@@ -119,7 +114,7 @@ const PLAYER_COLORS = ["#e74c3c", "#3498db", "#2ecc71", "#f1c40f", "#9b59b6", "#
 const PROTECTION_MS = 90000;   // Rapid opening rule: first 1:30 nobody (human or bot) may attack an owned enemy state; empty states can still be taken
 
 const TEAM_SIZES = [2, 3];
-const MAP_KEYS = ["classic", "desert", "arctic", "volcanic", "neon", "europe"];
+const MAP_KEYS = ["classic", "desert", "arctic", "volcanic", "neon"];
 const DIFFICULTIES = ["easy", "normal", "hard"];
 const COUNTRY_COUNTS = [18, 24, 30, 36];
 
@@ -238,10 +233,6 @@ function buildCountrySet(count) {
 
 const COUNTRY_SETS = {};
 COUNTRY_COUNTS.forEach((count) => { COUNTRY_SETS[count] = buildCountrySet(count); });
-
-// Europe map sets (real geographic regions: 40, 60, 80)
-const EUROPE_SETS_BY_COUNT = {};
-EUROPE_COUNTS.forEach((count) => { EUROPE_SETS_BY_COUNT[count] = EUROPE_SETS[count]; });
 
 // Kept for any code that still refers to the full map.
 const COUNTRIES = COUNTRY_SETS[36].countries;
@@ -366,9 +357,6 @@ function sanitizeSettings(raw, opts) {
   let countries = COUNTRY_COUNTS.includes(Number(raw.countries)) ? Number(raw.countries) : 24;
   if (countries === 18 && players > 4) countries = 24;
   const map = MAP_KEYS.includes(raw.map) ? raw.map : "classic";
-  if (map === "europe") {
-    countries = EUROPE_COUNTS.includes(Number(raw.countries)) ? Number(raw.countries) : 60;
-  }
   const difficulty = DIFFICULTIES.includes(raw.difficulty) ? raw.difficulty : "normal";
   let bots = Math.floor(Number(raw.bots));
   if (!Number.isFinite(bots)) bots = opts.defaultBots !== undefined ? opts.defaultBots : 1;
@@ -520,13 +508,10 @@ function pickShadowSpawns(set, sides) {
 
 function createGame(roomId, humanSockets, settings, botCount) {
   const format = settings.format, teamSize = settings.teamSize;
-  const isEurope = settings.map === "europe";
-  const set = isEurope ? EUROPE_SETS_BY_COUNT[settings.countries] || EUROPE_SETS_BY_COUNT[60]
-    : COUNTRY_SETS[settings.countries] || COUNTRY_SETS[24];
-  const total = set.countries ? set.countries.length : set.regions.length;
+  const set = COUNTRY_SETS[settings.countries] || COUNTRY_SETS[24];
+  const total = set.countries.length;
   const owners = {}, troops = {};
   const rapid = settings.gameMode === "rapid";
-  const regionNames = set.countries ? set.countries.map((c) => c.name) : set.regions.map((r) => r.name);
   for (let i = 0; i < total; i++) {
     owners[i] = null;
     troops[i] = rapid ? Math.floor(Math.random() * 91) + 30 : 2;
@@ -569,16 +554,14 @@ function createGame(roomId, humanSockets, settings, botCount) {
   // Shadow War: every player gets a pair of adjacent home states (one becomes
   // their secret capital). Other modes: one state per player.
   const perPlayer = settings.gameMode === "shadow" ? PLANNED_MODES.shadow.startingStates : 1;
-  const countryList = set.countries || set.regions;
-  const countryAdj = set.adjacency;
   if (perPlayer > 1) {
     // [side][player] -> [seed, adjacent second state]
-    const pairs = pickShadowSpawns({ countries: countryList, adjacency: countryAdj }, sides);
+    const pairs = pickShadowSpawns(set, sides);
     sides.forEach((side, gi) => side.forEach((pid, mi) => {
       pairs[gi][mi].forEach((cid) => { owners[cid] = pid; troops[cid] = 10; });
     }));
   } else {
-    const spawns = pickSpawnGroups(countryList, countryAdj, sides.map((s) => s.length));
+    const spawns = pickSpawnGroups(set.countries, set.adjacency, sides.map((s) => s.length));
     sides.forEach((side, gi) => side.forEach((pid, mi) => {
       const cid = spawns[gi][mi];
       owners[cid] = pid;
@@ -591,10 +574,9 @@ function createGame(roomId, humanSockets, settings, botCount) {
     gameMode: settings.gameMode,
     settings: Object.assign({}, settings),
     solo: !!settings.solo,           // true only for Solo vs bots (mode label "Solo" in history)
-    countries: countryList,
+    countries: set.countries,
     // Round modes: Voronoi-touching neighbours + old borders (sea links).
     // Rapid: the original hand-written adjacency, exactly as before.
-    // Europe: uses precomputed adjacency (shared borders + sea links).
     adjacency: (settings.gameMode !== "rapid" && set.roundAdjacency) ? set.roundAdjacency : set.adjacency,
     owners,
     troops,
@@ -819,17 +801,9 @@ function isFriendlyOwner(game, playerId, ownerId) {
 
 function initPlannedGame(game) {
   const rules = plannedRules(game.gameMode);
-  const isEurope = game.settings && game.settings.map === "europe";
-  // Europe mastermind uses UK, France, Germany, Italy and Russia as key countries
-  const keyCityNames = isEurope && rules.name === "Mastermind" ? EuropeMap.EUROPE_KEY_CITIES : (rules.keyCities || []);
   const keyCities = [];
-  keyCityNames.forEach((name) => {
-    // Prefer exact name match; for Europe regions (split into parts) fall back
-    // to the keyCity field on the region.
-    let idx = game.countries.findIndex((c) => c.name === name);
-    if (idx < 0 && isEurope) {
-      idx = game.countries.findIndex((c) => c.keyCity === name);
-    }
+  (rules.keyCities || []).forEach((name) => {
+    const idx = game.countries.findIndex((c) => c.name === name);
     if (idx >= 0) keyCities.push(idx);
   });
   game.rules = rules;
