@@ -2215,6 +2215,7 @@ socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
 let lastHistorySignature = null;
 function recordClientResult(ev) {
   try {
+    if (ev.serverRecorded) return;                                // server wrote it authoritatively
     if (!db || !currentProfile || !currentProfile.playerId) return;
     if (spectating && !surrendered) return;                       // pure spectator
     if (!state || !state.players || !state.players[myId]) return; // not a participant
@@ -2249,9 +2250,9 @@ function recordClientResult(ev) {
   } catch (e) { logClientError("recordClientResult", e); }
 }
 
-socket.on("gameOver", ({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey }) => {
+socket.on("gameOver", ({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey, serverRecorded }) => {
   try {
-    recordClientResult({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey });
+    recordClientResult({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey, serverRecorded });
     gamePhase = "over";
     hideRules();
     if (window.__plannedOnOver) window.__plannedOnOver();

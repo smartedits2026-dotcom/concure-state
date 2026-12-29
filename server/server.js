@@ -744,7 +744,10 @@ function buildGameOverPayload(game, result, end, reasonOverride) {
     countries: game.countries ? game.countries.length : ((game.settings && game.settings.countries) || 0),
     players: Object.keys(game.players).length,
     solo: !!game.solo,
-    draw: isDraw
+    draw: isDraw,
+    // true when the server (Firebase Admin) will write history + counters, so
+    // the client can skip its own write and avoid duplicate records.
+    serverRecorded: !!firebaseState.db
   };
 }
 
