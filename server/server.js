@@ -712,6 +712,42 @@ async function recordGameResults(game, outcome) {
   return written;
 }
 
+// Build the full gameOver payload (winners + per-player stats + match info) so
+// the client can write history even when the server has no Firebase service
+// account (i.e. FIREBASE_SERVICE_ACCOUNT not set on the host).
+function buildGameOverPayload(game, result, end, reasonOverride) {
+  let winners;
+  if (end && end.sideKey) winners = Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey);
+  else if (result && result.winners) winners = result.winners;
+  else winners = [];
+  const winnerIds = winners.map((p) => p.id);
+  const isDraw = !!(end && (end.reason === "draw" || !end.sideKey)) || !winnerIds.length;
+  const stats = {};
+  for (const pid in (game.stats || {})) {
+    const s = game.stats[pid] || {};
+    stats[pid] = {
+      captures: s.captures || 0, conquered: s.conquered || 0, claimed: s.claimed || 0,
+      peak: s.peak || 0, captured: Array.isArray(s.list) ? s.list.slice(0, 60) : []
+    };
+  }
+  return {
+    winners: winnerIds,
+    names: winners.map((p) => p.name),
+    teamMode: game.mode === "teams",
+    reason: (end && end.reason) || reasonOverride || "conquest",
+    sideKey: (end && end.sideKey) || null,
+    round: result ? result.round : undefined,
+    seconds: Math.max(0, Math.round((Date.now() - (game.startedAt || Date.now())) / 1000)),
+    stats,
+    map: (game.settings && game.settings.map) || "classic",
+    gameMode: game.gameMode || "rapid",
+    countries: game.countries ? game.countries.length : ((game.settings && game.settings.countries) || 0),
+    players: Object.keys(game.players).length,
+    solo: !!game.solo,
+    draw: isDraw
+  };
+}
+
 function checkGameOver(game) {
   const ownerSet = new Set(Object.values(game.owners).filter(Boolean));
   // mark players with no territories as dead
@@ -1694,14 +1730,7 @@ function finishPlannedGame(game, end, result) {
   const isDraw = end.reason === "draw" || !end.sideKey;
   emitRoundResolved(game, result.round, result);
   emitGameState(game);
-  io.to(game.roomId).emit("gameOver", {
-    winners: winnerIds,
-    names: winners.map((p) => p.name),
-    teamMode: game.mode === "teams",
-    reason: end.reason,
-    sideKey: end.sideKey || null,
-    round: result.round
-  });
+  io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, end));
   recordGameResults(game, { winners: winnerIds, draw: isDraw, reason: end.reason }).catch(() => {});
   delete rooms[game.roomId];
 }
@@ -2356,11 +2385,7 @@ function startGameLoop(game) {
 
       if (result) {
         const winnerIds = result.winners.map((p) => p.id);
-        io.to(game.roomId).emit("gameOver", {
-          winners: winnerIds,
-          names: result.winners.map((p) => p.name),
-          teamMode: game.mode === "teams"
-        });
+        io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
         recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
         clearInterval(game.interval);
         clearDisconnectTimers(game);
@@ -2863,11 +2888,7 @@ io.on("connection", (socket) => {
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
       const winnerIds = result.winners.map((p) => p.id);
-      io.to(roomId).emit("gameOver", {
-        winners: winnerIds,
-        names: result.winners.map((p) => p.name),
-        teamMode: game.mode === "teams"
-      });
+      io.to(roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
       recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
       clearInterval(game.interval);
       if (game.rulesTimer) clearTimeout(game.rulesTimer);
@@ -2910,11 +2931,7 @@ io.on("connection", (socket) => {
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
       const winnerIds = result.winners.map((p) => p.id);
-      io.to(roomId).emit("gameOver", {
-        winners: winnerIds,
-        names: result.winners.map((p) => p.name),
-        teamMode: game.mode === "teams"
-      });
+      io.to(roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
       recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
       clearInterval(game.interval);
       if (game.rulesTimer) clearTimeout(game.rulesTimer);
@@ -3337,11 +3354,7 @@ io.on("connection", (socket) => {
       io.to(game.roomId).emit("gameState", serializeState(game));
       if (result) {
         const winnerIds = result.winners.map((p) => p.id);
-        io.to(game.roomId).emit("gameOver", {
-          winners: winnerIds,
-          names: result.winners.map((p) => p.name),
-          teamMode: game.mode === "teams"
-        });
+        io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
         recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
         if (game.interval) clearInterval(game.interval);
         delete rooms[game.roomId];

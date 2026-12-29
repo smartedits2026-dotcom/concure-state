@@ -2128,6 +2128,7 @@ socket.on("matchFound", (data) => {
     draw();
     Object.keys(reloadAt).forEach((k) => delete reloadAt[k]);
     surrendered = false; spectating = false;
+    lastHistorySignature = null;
     gameStartAt = 0;
     startFxLoop();
     if (isSoloGame) ChatUI.stop(); else ChatUI.start();
@@ -2207,8 +2208,50 @@ socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
   } catch (e) { logClientError("troopMove", e); }
 });
 
-socket.on("gameOver", ({ winners, names, teamMode, reason, round }) => {
+// ---- Client-side history recording: writes the finished match to this user's
+// own history + counters, so history saves even when the server has no Firebase
+// service account (FIREBASE_SERVICE_ACCOUNT). The server still records too when
+// that env var is set; lastHistorySignature prevents a double-write on reconnect.
+let lastHistorySignature = null;
+function recordClientResult(ev) {
   try {
+    if (!db || !currentProfile || !currentProfile.playerId) return;
+    if (spectating && !surrendered) return;                       // pure spectator
+    if (!state || !state.players || !state.players[myId]) return; // not a participant
+    const stats = (ev.stats && ev.stats[myId]) || {};
+    const draw = !!ev.draw || ev.reason === "draw" || (Array.isArray(ev.winners) && ev.winners.length === 0);
+    const didWin = !draw && Array.isArray(ev.winners) && ev.winners.includes(myId);
+    const result = draw ? "draw" : (didWin ? "win" : "loss");
+    const sig = result + "|" + (ev.map || "") + "|" + (ev.seconds || 0) + "|" + (ev.winners || []).join(",");
+    if (sig === lastHistorySignature) return;
+    lastHistorySignature = sig;
+    const entry = {
+      result, timestamp: Date.now(),
+      map: ev.map || (state.settings && state.settings.map) || "classic",
+      mode: ev.solo ? "Solo" : (ev.teamMode ? "Team" : "Online"),
+      gameMode: ev.gameMode || "rapid",
+      countries: ev.countries || (state.countries ? state.countries.length : 0),
+      players: ev.players || (state.players ? Object.keys(state.players).length : 0),
+      seconds: ev.seconds || 0,
+      captures: stats.captures || 0, conquered: stats.conquered || 0, claimed: stats.claimed || 0, peak: stats.peak || 0,
+      captured: Array.isArray(stats.captured) ? stats.captured : []
+    };
+    db.ref("users/" + currentProfile.playerId + "/history").push(entry);
+    // bump only the counter fields on this user's own profile (targeted update,
+    // not a full-node write, so other keys are untouched)
+    const p = currentProfile;
+    db.ref("users/" + currentProfile.playerId).update({
+      gamesPlayed: (Number(p.gamesPlayed) || 0) + 1,
+      wins: result === "win" ? (Number(p.wins) || 0) + 1 : (p.wins === undefined ? 0 : Number(p.wins)),
+      captures: (Number(p.captures) || 0) + entry.captures,
+      conquered: (Number(p.conquered) || 0) + entry.conquered
+    });
+  } catch (e) { logClientError("recordClientResult", e); }
+}
+
+socket.on("gameOver", ({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey }) => {
+  try {
+    recordClientResult({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey });
     gamePhase = "over";
     hideRules();
     if (window.__plannedOnOver) window.__plannedOnOver();
