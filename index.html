@@ -850,6 +850,69 @@ window.returnToMenu = function returnToMenu() {
 })();
 </script>
 
+<!-- ---------------- Notifications (device alerts) + background ---------------- -->
+<script>
+(function () {
+  var btn = null;
+  function supported() { return "Notification" in window && "serviceWorker" in navigator; }
+  function enabled() { try { return localStorage.getItem("sc_notify") === "1"; } catch (e) { return false; } }
+  function setEnabled(v) { try { localStorage.setItem("sc_notify", v ? "1" : "0"); } catch (e) {} }
+  var ATTRACTIVE = [
+    "⚔️ Your next move is waiting",
+    "🏆 The map is calling",
+    "💀 Someone is watching your states",
+    "🎯 Your armies are idle",
+    "👑 A throne is open",
+    "🌍 The world needs you"
+  ];
+  function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+
+  window.notify = function (title, body, tag) {
+    if (!supported() || !enabled() || Notification.permission !== "granted") return;
+    if (!document.hidden) return; // only alert when the user isn't looking at the app
+    try {
+      navigator.serviceWorker.ready.then(function (reg) {
+        if (reg && reg.showNotification) {
+          reg.showNotification(title, {
+            body: body || "",
+            icon: "icon-192.png",
+            badge: "icon-192.png",
+            tag: tag || "sc",
+            renotify: false,
+            data: { url: "/" }
+          });
+        }
+      }).catch(function () {});
+    } catch (e) {}
+  };
+
+  function ensureBell() {
+    if (!supported()) return;
+    if (Notification.permission === "granted" && enabled()) { if (btn) { btn.remove(); btn = null; } return; }
+    if (Notification.permission === "denied") return; // re-enable in browser settings
+    if (btn) return;
+    btn = document.createElement("button");
+    btn.id = "notifBell";
+    btn.textContent = "🔔";
+    btn.title = "Enable game alerts";
+    btn.style.cssText = "position:fixed;right:14px;bottom:84px;z-index:902;padding:12px;border-radius:50%;font-size:18px;background:linear-gradient(180deg,#4a6fa5,#2f4a73);color:#fff;border:1px solid rgba(255,255,255,.35);box-shadow:0 8px 24px rgba(0,0,0,.45)";
+    btn.addEventListener("click", async function () {
+      try {
+        var p = await Notification.requestPermission();
+        if (p === "granted") {
+          setEnabled(true);
+          if (btn) { btn.remove(); btn = null; }
+          notify("🔔 Alerts on", "You'll be nudged back to the game when something important happens while it's in the background.", "sc-on");
+        } else { setEnabled(false); }
+      } catch (e) {}
+    });
+    document.body.appendChild(btn);
+  }
+  ensureBell();
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") ensureBell(); });
+})();
+</script>
+
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -2271,6 +2334,15 @@ function recordClientResult(ev) {
 socket.on("gameOver", ({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey, serverRecorded }) => {
   try {
     recordClientResult({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey, serverRecorded });
+    if (document.hidden && window.notify) {
+      var drew = !!draw || reason === "draw" || (Array.isArray(winners) && winners.length === 0);
+      var won = !drew && Array.isArray(winners) && winners.includes(myId);
+      window.notify(
+        won ? "🏆 Victory!" : (drew ? "🤝 Match drawn" : "💀 Match over"),
+        won ? "You conquered the map — tap to see your triumph!" : (drew ? "The match ended level. Tap to review." : "You lost this match. Tap to return and fight back!"),
+        "sc-over"
+      );
+    }
     gamePhase = "over";
     hideRules();
     if (window.__plannedOnOver) window.__plannedOnOver();
@@ -4235,6 +4307,9 @@ const ChatUI = (() => {
       if (!active || !d || d.roomId !== roomId || !d.message) return;
       if (!historyLoaded) { pendingLive.push(d.message); if (pendingLive.length > 40) pendingLive.shift(); return; }
       add(d.message);
+      if (document.hidden && window.notify) {
+        window.notify("💬 New message", (d.message || "").slice(0, 140) || "A player sent a message.", "sc-chat");
+      }
     });
     socket.on("chatHistory", (d) => {
       if (!active || !d || d.roomId !== roomId || !Array.isArray(d.messages)) return;

@@ -1,7 +1,7 @@
-// State Conquest service worker (v11 cache).
+// State Conquest service worker (v12 cache).
 // Versioned cache so an update never serves a stale old version.
 // On activate it claims all clients and deletes every older cache.
-const CACHE_NAME = "sc-v11";
+const CACHE_NAME = "sc-v12";
 const ASSETS = [
   "/",
   "/index.html",
@@ -36,6 +36,31 @@ self.addEventListener("activate", (event) => {
 // Allow the page to tell a waiting worker to activate now (instant auto-update).
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+// Tapping a notification opens/focuses the app.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const c of clientList) { if ("focus" in c) return c.focus(); }
+    if (self.clients.openWindow) return self.clients.openWindow("/");
+  })());
+});
+
+// Web Push receiver (server-push ready; also shows notifications for push).
+self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {}
+  const title = data.title || "State Conquest";
+  const body = data.body || "";
+  event.waitUntil(self.registration.showNotification(title, {
+    body: body,
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    tag: data.tag || "sc",
+    data: { url: data.url || "/" }
+  }));
 });
 
 // Fetch: network-first for the HTML page (always latest), cache-first for
