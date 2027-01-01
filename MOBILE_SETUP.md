@@ -12,6 +12,23 @@ is deployed and reports **v10**:
 The website (`index.html`) was not modified by the native work; the native web bundle is built
 from it. Server changes are live on Render automatically from GitHub.
 
+## Quick start (test first, then Google/FCM)
+
+1. Install `mobile/dist\StateConquest-release-v1.apk` on a device (allow "install unknown apps"
+   for the browser/file manager). Email login and the local features work. Use the release APK,
+   not the debug APK (different signing certificate).
+2. To enable Google sign-in and FCM: add `google-services.json` at
+   `mobile/android/app/google-services.json`, set the Web OAuth client id in
+   `mobile/capacitor.config.json`, bump `versionCode` in `mobile/android/app/build.gradle`, then
+   rebuild (`npm run sync:android` + `gradlew.bat assembleRelease`/`bundleRelease`) and install
+   over the top. See §2 for the exact Firebase/Google Cloud settings and SHA-1/SHA-256 values.
+   Without these, the Google button shows a "not configured" message and the server cannot send
+   FCM; the app still runs fully.
+3. For server-sent live pushes, set `FIREBASE_SERVICE_ACCOUNT` on Render (§2). Local comeback
+   reminders work without it.
+
+Then run the §7 real-device checklist.
+
 ---
 
 ## 1. What is in the box
@@ -290,9 +307,11 @@ message, and FCM cannot send. The app still runs fully.
 - **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
   to produce a build. Its steps mirror the manual CLI steps. This token cannot push
   `.github/workflows/`; add the YAML via the web UI or use a token with the `workflow` scope.
-- iOS sync/build requires macOS/Xcode; `cap sync` here hit an EPERM on iOS SPM symlinks
-  (OneDrive/symlink issue) while Android synced successfully. On a Mac, or with the project
-  outside OneDrive, run `npm run sync:ios`.
+- iOS sync/build requires macOS/Xcode. In this environment `cap sync ios` copies the web
+  assets but fails on the SPM symlink (`EPERM` creating
+  `ios/App/CapApp-SPM/symlinks/capacitor-ios`) even outside OneDrive, so the iOS project cannot
+  be fully synced/built here. On a Mac, run `npm run sync:ios` (Xcode + an Apple Developer team
+  are required for signing/build).
 
 ### Real-device test checklist (after building)
 1. Install the debug/release APK; check app name/icon/splash. Email sign-in; start a quick solo
