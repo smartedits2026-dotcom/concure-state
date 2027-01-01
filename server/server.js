@@ -4,6 +4,7 @@
 
 const express = require("express");
 const http = require("http");
+const crypto = require("crypto");
 const { Server } = require("socket.io");
 
 const app = express();
@@ -693,9 +694,76 @@ function setOwner(game, tId, nextOwner) {
 
 // Verify a Firebase ID token (called on the socket "auth" event). Returns the
 // decoded token or null; never throws.
+//
+// With FIREBASE_SERVICE_ACCOUNT the Admin SDK does the work. Free hosts often
+// cannot set that secret, so when it is absent we verify the same RS256
+// signature/issuer/audience/expiry checks with Google's published public keys
+// and the Firebase project id from the web config. This keeps resume working
+// (and lets the app re-bind its seat) without any server secret; it does not
+// give the server database access.
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "councure-the-state";
+const FIREBASE_PUBLIC_KEYS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+const firebaseTokenKeys = { keys: null, fetchedAt: 0, loading: null };
+
+function base64UrlToBuffer(value) {
+  return Buffer.from(String(value).replace(/-/g, "+").replace(/_/g, "/"), "base64");
+}
+
+async function getFirebasePublicKeys() {
+  const now = Date.now();
+  if (firebaseTokenKeys.keys && now - firebaseTokenKeys.fetchedAt < 60 * 60 * 1000) return firebaseTokenKeys.keys;
+  if (firebaseTokenKeys.loading) return firebaseTokenKeys.loading;
+  firebaseTokenKeys.loading = (async () => {
+    const res = await fetch(FIREBASE_PUBLIC_KEYS_URL);
+    if (!res.ok) throw new Error("Firebase public keys HTTP " + res.status);
+    const keys = await res.json();
+    if (!keys || typeof keys !== "object") throw new Error("Firebase public keys response invalid");
+    firebaseTokenKeys.keys = keys;
+    firebaseTokenKeys.fetchedAt = Date.now();
+    return keys;
+  })().finally(() => { firebaseTokenKeys.loading = null; });
+  return firebaseTokenKeys.loading;
+}
+
+async function verifyFirebaseTokenWithPublicKeys(idToken) {
+  if (typeof idToken !== "string" || !idToken) return null;
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return null;
+  let header, payload;
+  try {
+    header = JSON.parse(base64UrlToBuffer(parts[0]).toString("utf8"));
+    payload = JSON.parse(base64UrlToBuffer(parts[1]).toString("utf8"));
+  } catch (e) { return null; }
+  if (!header || header.alg !== "RS256" || !header.kid) return null;
+  if (payload.iss !== "https://securetoken.google.com/" + FIREBASE_PROJECT_ID) return null;
+  if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== "number" || payload.exp <= now) return null;
+  if (typeof payload.nbf === "number" && payload.nbf > now + 60) return null;
+  // Some Firebase ID tokens carry the id in user_id/sub rather than uid.
+  const tokenUid = payload.uid || payload.user_id || payload.sub;
+  if (typeof tokenUid !== "string" || !tokenUid) return null;
+  if (payload.sub && payload.uid && payload.sub !== payload.uid) return null;
+  if (!payload.uid) payload.uid = tokenUid;
+  let keys;
+  try { keys = await getFirebasePublicKeys(); } catch (e) { return null; }
+  const cert = keys[header.kid];
+  if (typeof cert !== "string" || !cert) return null;
+  try {
+    const publicKey = new crypto.X509Certificate(cert).publicKey;
+    const signed = Buffer.from(parts[0] + "." + parts[1], "utf8");
+    const signature = Buffer.from(parts[2], "base64");
+    if (!crypto.verify("RSA-SHA256", signed, publicKey, signature)) return null;
+    return payload;
+  } catch (e) { return null; }
+}
+
 async function verifyFirebaseToken(idToken) {
-  if (!firebaseState.admin || typeof idToken !== "string" || !idToken) return null;
-  try { return await firebaseState.admin.auth().verifyIdToken(idToken); } catch (e) { return null; }
+  if (typeof idToken !== "string" || !idToken) return null;
+  if (firebaseState.admin) {
+    try { return await firebaseState.admin.auth().verifyIdToken(idToken); } catch (e) { return null; }
+  }
+  return verifyFirebaseTokenWithPublicKeys(idToken);
 }
 
 // Write one finished match for every eligible human player (server-authoritative).
@@ -2744,6 +2812,17 @@ io.on("connection", (socket) => {
     const pending = s.__authPending;
     if (pending) { try { await pending; } catch (e) {} }
   }
+  // Auth may still be in flight when resumeGame arrives (the client can emit it
+  // before the id token is verified). Wait briefly for the verified uid instead
+  // of rejecting with "session expired".
+  async function waitForUid(s, timeoutMs) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (s.uid) return s.uid;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return s.uid;
+  }
 
   // ---- Device push tokens (FCM/APNs) ----
   // The native app calls these after it obtains a token; the server stores the
@@ -3462,6 +3541,13 @@ io.on("connection", (socket) => {
   };
   socket.on("resumeGame", safeHandler(socket, async (payload) => {
     await waitForSocketAuth(socket);
+    // Fallback: if the auth event never attached to this socket, verify a token
+    // sent with the resume request (requires FIREBASE_SERVICE_ACCOUNT on Render).
+    if (!socket.uid && payload && typeof payload.idToken === "string" && payload.idToken) {
+      const decoded = await verifyFirebaseToken(payload.idToken);
+      if (decoded && decoded.uid) { socket.data.uid = decoded.uid; socket.uid = decoded.uid; }
+    }
+    const uid = await waitForUid(socket, 8000);
     const roomId = payload && typeof payload === "object" ? payload.roomId : null;
     const game = roomId ? rooms[roomId] : null;
     const fail = (msg) => socket.emit("gameLost", { message: msg });
@@ -3471,7 +3557,6 @@ io.on("connection", (socket) => {
       else fail("The game server was restarted and your match was lost. Return to the menu to start a new one.");
       return;
     }
-    const uid = socket.uid;
     if (!uid) { fail("Your session expired. Sign in again to return to your match."); return; }
     if (game.phase === "over") {
       if (game.endPayload) socket.emit("gameOver", game.endPayload);
@@ -3564,12 +3649,13 @@ io.on("connection", (socket) => {
 // Admin credentials were accepted, so server-written results are actually live.
 app.get("/health", (req, res) => res.json({
   ok: true,
-  version: 10,
+  version: 11,
   firebaseAdmin: !!firebaseState.admin,
+  firebaseIdTokenMethod: firebaseState.admin ? "service-account" : "google-public-keys",
   firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
 }));
 
-app.get("/version", (req, res) => res.send("State Conquest server - v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind, Shadow War and Diplomacy (Diplomacy/Shadow War show a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind; v10 adds uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks for ready/start/trade/pact/pact-broken"));
+app.get("/version", (req, res) => res.send("State Conquest server - v11: verifies Firebase ID tokens with Google public keys when no service account is set, so resume works on free hosts; v10 adds uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks for ready/start/trade/pact/pact-broken. v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind, Shadow War and Diplomacy (Diplomacy/Shadow War show a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module || !module.parent) {

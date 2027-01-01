@@ -76,7 +76,11 @@
   }
   function resumeRoom(id) {
     if (!id || typeof socket === "undefined" || !socket) return;
-    if (socket.connected) socket.emit("resumeGame", { roomId: id });
+    const emit = () => {
+      const p = (typeof getAuthToken === "function") ? getAuthToken() : Promise.resolve(null);
+      p.then((t) => { if (socket && socket.connected) socket.emit("resumeGame", { roomId: id, idToken: t || null }); });
+    };
+    if (socket.connected) emit();
     else socket.connect();
   }
   setInterval(() => { writeSession(currentRoomId()); }, 10000);
@@ -132,58 +136,6 @@
       }
     } catch (e) {}
   }
-  async function setEnabled(v) {
-    if (v) {
-      // Permission is requested once at first launch (see init); the toggle only
-      // reads the OS state so it never re-prompts on every switch.
-      if (!(await permissionsGranted())) {
-        toast("Notifications are blocked. Allow them in your phone settings (Notifications > State Conquest), then turn alerts on here.");
-        return false;
-      }
-      await setNotifEnabledValue(true);
-      await registerPushToken();
-      updateSettingsUi();
-    } else {
-      await setNotifEnabledValue(false);
-      await cancelReminders();
-      if (typeof socket !== "undefined" && socket && socket.connected) socket.emit("unregisterPush");
-      updateSettingsUi();
-    }
-    return true;
-  }
-
-  // ---------------------------------------------------------------- settings UI
-  let settingsBtn = null;
-  function updateSettingsUi() {
-    if (!settingsBtn) return;
-    settingsBtn.textContent = "🔔 Alerts: …";
-    notifEnabled().then((v) => {
-      settingsBtn.textContent = "🔔 Alerts: " + (v ? "On" : "Off");
-      const note = document.getElementById("scSettingsText");
-      if (note) note.textContent = v ? "Background reminders: ON (1, 3 and 7 days; no night alerts)" : "Background reminders: off";
-    });
-  }
-  function buildSettingsUi() {
-    if (settingsBtn || !$("menu")) return;
-    settingsBtn = document.createElement("button");
-    settingsBtn.id = "scNotifSettings";
-    settingsBtn.className = "secondary";
-    settingsBtn.style.width = "260px";
-    settingsBtn.addEventListener("click", async () => {
-      const on = await notifEnabled();
-      await setEnabled(!on);
-    });
-    const note = document.createElement("div");
-    note.id = "scSettingsText";
-    note.style.cssText = "color:#93a0b8;font:400 12px/1.4 Inter,Arial,sans-serif;max-width:320px;text-align:center";
-    note.textContent = "Background reminders: off";
-    $("menu").appendChild(settingsBtn);
-    $("menu").appendChild(note);
-    updateSettingsUi();
-    const bell = $("notifBell");
-    if (bell && bell.parentNode) bell.parentNode.removeChild(bell);
-  }
-
   // ---------------------------------------------------------------- lifecycle
   if (App) {
     App.addListener("pause", async () => {
@@ -197,7 +149,7 @@
       if (rid) {
         if (typeof socket === "undefined" || !socket) return;
         if (!socket.connected) socket.connect();
-        setTimeout(() => { if (socket.connected) socket.emit("resumeGame", { roomId: rid }); }, 900);
+        setTimeout(() => { if (socket.connected) resumeRoom(rid); }, 900);
       } else {
         const s = readSession();
         if (s && s.roomId) setTimeout(() => resumeRoom(s.roomId), 900);
@@ -236,8 +188,9 @@
 
   // ---------------------------------------------------------------- init
   function init() {
-    buildSettingsUi();
-    // Ask for notification permission exactly once per install, on first launch.
+    // No alert button in the menu: notifications are on by default after the
+    // one-time OS permission prompt (below), and reminders are cancelled when
+    // the app resumes. An explicit "off" preference is still honored.
     (async () => {
       try {
         const prompted = await Preferences.get({ key: PROMPT_KEY });
@@ -250,17 +203,20 @@
     if (typeof PushNotifications !== "undefined" && PushNotifications) {
       PushNotifications.addListener("registrationError", (e) => { console.warn("[sc] push registration:", e); });
     }
-    notifEnabled().then(async (on) => {
-      updateSettingsUi();
-      if (!on) return;
-      if (await permissionsGranted()) {
-        await registerPushToken();
-        try {
-          const pending = await LocalNotifications.getPending();
-          if (!pending || !pending.notifications || !pending.notifications.length) await scheduleReminders();
-        } catch (e) {}
-      }
-    });
+    (async () => {
+      try {
+        const stored = await Preferences.get({ key: NOTIF_KEY });
+        if (stored.value === "0") return;
+        await setNotifEnabledValue(true);
+        if (await permissionsGranted()) {
+          await registerPushToken();
+          try {
+            const pending = await LocalNotifications.getPending();
+            if (!pending || !pending.notifications || !pending.notifications.length) await scheduleReminders();
+          } catch (e) {}
+        }
+      } catch (e) {}
+    })();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();

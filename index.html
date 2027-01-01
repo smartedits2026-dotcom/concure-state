@@ -1609,6 +1609,14 @@ document.getElementById("signOutBtn").onclick = () => { if (auth) auth.signOut()
 // Send the Firebase ID token to the game server (on login and every reconnect).
 // The server verifies it with Firebase Admin before it will write any results
 // for this player; with no signed-in user the socket has no identity.
+// Get a fresh Firebase ID token (or null when signed out).
+function getAuthToken() {
+  return (auth && auth.currentUser) ? auth.currentUser.getIdToken() : Promise.resolve(null);
+}
+
+// Send the Firebase ID token to the game server (on login and every reconnect).
+// Resolves when the server acknowledges authResult (or after a short safety
+// timeout) so callers can resume only after the socket has an identity.
 function sendSocketAuth() {
   return new Promise((resolve) => {
     if (!socket) { resolve(); return; }
@@ -1623,13 +1631,9 @@ function sendSocketAuth() {
     const onAuthResult = () => finish();
     const safetyTimer = setTimeout(finish, 1500);
     try { socket.on("authResult", onAuthResult); } catch (e) {}
-    if (auth && auth.currentUser) {
-      auth.currentUser.getIdToken()
-        .then((token) => { if (socket) socket.emit("auth", { idToken: token }); })
-        .catch(() => { if (socket) socket.emit("auth", { idToken: null }); });
-    } else {
-      socket.emit("auth", { idToken: null });
-    }
+    getAuthToken()
+      .then((token) => { if (socket) socket.emit("auth", { idToken: token }); })
+      .catch(() => { if (socket) socket.emit("auth", { idToken: null }); });
   });
 }
 let profileRef = null;
@@ -2437,7 +2441,7 @@ socket.on("reconnect", (attemptNumber) => {
     // so socket.uid is set before resumeGame runs (otherwise "session expired").
     (async () => {
       try { if (typeof sendSocketAuth === "function") await sendSocketAuth(); } catch (e) {}
-      if (roomId && socket) socket.emit("resumeGame", { roomId });
+      if (roomId && socket) socket.emit("resumeGame", { roomId, idToken: (await getAuthToken()) || null });
       flashNote("Reconnected — resuming your match…");
     })();
   } catch (e) { logClientError("reconnect", e); }

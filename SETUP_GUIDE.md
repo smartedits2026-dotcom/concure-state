@@ -23,10 +23,11 @@ In the [Firebase console](https://console.firebase.google.com) for project `coun
 
 > Current setup: Render does not have `FIREBASE_SERVICE_ACCOUNT`, so the server's Admin-based
 > result writer is dormant and the client writes its own stats/history to `users/{uid}`
-> (which is why those rules are open to the owner). If you later set the service account on
-> Render, the server records results and the client skips its own write (the payload's
-> `serverRecorded` flag); at that point you can tighten the rules by removing the `.write`
-> for wins/gamesPlayed/captures/conquered/history.
+> (which is why those rules are open to the owner). ID tokens are still verified with Google's
+> public Firebase keys, so background/return resume works without the service account. If you
+> later set the service account on Render, the server records results and the client skips its
+> own write (the payload's `serverRecorded` flag); at that point you can tighten the rules by
+> removing the `.write` for wins/gamesPlayed/captures/conquered/history.
 
 ## Step 1 — Deploy the server (Render)
 
@@ -36,21 +37,26 @@ The server is a normal Node service:
 - **Build command**: `npm install`
 - **Start command**: `npm start` (runs `node server.js`)
 - **Health check**: `GET /version` returns a short version string; `GET /health` returns JSON
-  including `firebaseAdmin: true|false` (no secrets)
+  including `firebaseAdmin` and `firebaseIdTokenMethod` (`service-account` or
+  `google-public-keys`; no secrets)
 
 Environment variables (defaults in parentheses):
 
 | Variable | Meaning |
 | --- | --- |
 | `PORT` | Port to listen on (Render sets this automatically) |
-| `FIREBASE_SERVICE_ACCOUNT` | **Optional.** If set (JSON string or base64), the Firebase Admin SDK writes results/stats/history server-side and the server can send FCM pushes. Without it the game plays normally; the client writes its own history and live FCM alerts are not sent. Never commit the key. |
+| `FIREBASE_SERVICE_ACCOUNT` | **Optional.** If set (JSON string or base64), the Firebase Admin SDK writes results/stats/history server-side and the server can send FCM pushes. ID tokens are still verified with Google public keys when it is absent, so resume works either way. Without it the game plays normally, the client writes its own history, and live FCM alerts are not sent. Never commit the key. |
 | `FIREBASE_DATABASE_URL` | Realtime Database URL (default `https://councure-the-state-default-rtdb.firebaseio.com`) |
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
 | `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
 | `DIPLOMACY_ROUND_MS` (60000) | Diplomacy round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v10 …` (v10: uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks). The Diplomacy client needs the v9 rules handshake: do not publish `index.html` until Render shows v9 or later.
+`GET /version` on this build returns `State Conquest server - v11 …` (v11: verifies Firebase ID
+tokens with Google public keys when no service account is set, so resume works on free hosts;
+v10: uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM
+push hooks). The Diplomacy client needs the v9 rules handshake: do not publish `index.html`
+until Render shows v9 or later.
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.

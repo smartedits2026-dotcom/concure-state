@@ -1,22 +1,23 @@
 # State Conquest — Native Android/iOS App: Setup, Build, Signing, Test Report
 
 **Status (1 Jan 2027):** The Capacitor 9 project in `mobile/` is complete, and Android builds
-have been produced in this environment: a debug APK and a signed release APK/AAB are in
+have been produced in this environment: a debug APK and signed release APK/AAB v1-v6 are in
 `mobile/dist/` (details in §7). This environment has no physical Android/iOS device and no
 Apple toolchain, so **no real-device run and no iOS build** were produced here. The project
 builds with Android Studio, the CLI, or the included GitHub Actions workflow. The live server
-is deployed and reports **v10**:
+is deployed and reports **v11**:
 
 `https://concure-state.onrender.com/version`
 
-The website (`index.html`) was not modified by the native work; the native web bundle is built
-from it. Server changes are live on Render automatically from GitHub.
+The website's reconnect handler now re-sends the Firebase ID token with `resumeGame` (the native
+bundle is built from the same file). Server changes are live on Render automatically from GitHub.
 
 ## Quick start
 
-1. Install `mobile/dist\StateConquest-release-v4.apk` over any v1/v2/v3/debug install (same package
-   and upload key, versionCode 4) — no uninstall, data preserved. v4 fixes the resume/auth
-   ordering and asks for notification permission once per install. Google sign-in is configured.
+1. Install `mobile/dist\StateConquest-release-v6.apk` over any v1-v5/debug install (same package
+   and upload key, versionCode 6) — no uninstall, data preserved. v6 removes the in-app alert
+   button, sends the Firebase ID token with the resume request, asks for notification permission
+   once per install, and keeps notifications on by default. Google sign-in is configured.
    Email login also works.
 2. If you change Firebase config or need a new build: place a fresh `google-services.json` at
    `mobile/android/app/google-services.json`, ensure the Web client id in
@@ -24,9 +25,10 @@ from it. Server changes are live on Render automatically from GitHub.
    rebuild (`npm run build:web` + `npx cap sync android` + `gradlew.bat assembleRelease`/
    `bundleRelease`) and install over the top. See §2 for console/SHA-1 details.
 3. For server-sent live pushes, set `FIREBASE_SERVICE_ACCOUNT` on Render (§2). Local comeback
-   reminders work without it.
+   reminders and ID-token verification/resume work without it (the server uses Google public
+   Firebase keys); only server-written results and FCM pushes need the service account.
 
-Then run the §7 real-device checklist (especially Google sign-in on v3).
+Then run the §7 real-device checklist (especially Google sign-in and resume after backgrounding).
 
 ---
 
@@ -63,16 +65,18 @@ Then run the §7 real-device checklist (especially Google sign-in on v3).
 ### Google/FCM configuration state
 
 `mobile/capacitor.config.json` now contains the Web OAuth client ID from the provided
-`google-services.json` (client_type 3), and the v3 build in `mobile/dist/` was built with that
+`google-services.json` (client_type 3), and the v6 build in `mobile/dist/` was built with that
 JSON for package `com.stateconquest.app`; its certificate hash matches the release upload key
 (SHA-1 `95:81:43:DA:84:87:A0:94:01:0E:89:3B:39:A1:6B:AC:0B:05:E6:E3`). The bridge calls
 `GoogleSignIn.initialize({ clientId: GOOGLE_ID })` — the plugin's option is `clientId` on all
 platforms; v2 passed `serverClientId`, which Android rejected with "clientId must be provided."
-v4 also re-sends the Firebase ID token before `resumeGame` (fixing the "session expired" race)
-and requests notification permission once per install. The repo does not
-commit `google-services.json` (gitignored); for a rebuild after changing
-config, place a fresh JSON there and bump versionCode. Email login always works. Server-sent
-FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
+v6 re-sends the Firebase ID token before `resumeGame` and includes it in the resume payload
+(fixing the "session expired" race), and requests notification permission once per install. The
+live server verifies that token with Google's public Firebase keys when
+`FIREBASE_SERVICE_ACCOUNT` is unset, so resume works without the service account; server-written
+results and live FCM still need it. The repo does not commit `google-services.json` (gitignored);
+for a rebuild after changing config, place a fresh JSON there and bump versionCode. Email login
+always works.
 
 ---
 
@@ -104,6 +108,9 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
    never commit). With it, `/health` shows `firebaseAdmin: true`, the server writes results
    (and the client skips its own write via `serverRecorded`), and FCM live alerts can be sent.
    Without it: the game runs, the client writes history, and FCM live alerts are not sent.
+   ID-token verification — and therefore resume — does not need this: the server falls back to
+   Google's public Firebase keys, so `/health` may show `firebaseAdmin: false` with
+   `firebaseIdTokenMethod: "google-public-keys"` while resume still works.
 
 ### Google Cloud / OAuth for Google Sign-In
 - Get your signing fingerprints:
@@ -240,14 +247,17 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
   `DISCONNECT_GRACE_MS`) instead of being removed; on return they reclaim the seat. If the match
   ends, the result is kept for 2 minutes for late returns.
 - **Comeback reminders:** local notifications at 1, 3 and 7 days, scheduled at 10:00 (no night
-  alerts), max 3, cancelled when the app returns/opens or when alerts are disabled. Permission
-  is requested politely from the settings action (Android 13+ POST_NOTIFICATIONS). They are
-  device-side, so they still fire if the server is asleep.
+  alerts), max 3, cancelled when the app returns from background and rescheduled when it is
+  backgrounded with a match. The OS permission is requested once per install on first launch
+  (Android 13+ POST_NOTIFICATIONS) and never re-prompted. They are device-side, so they still
+  fire if the server is asleep.
 - **Live FCM/APNs:** match ready, a player pressed Ready, trade offer, peace proposal, pact
   broken. Text is generic (no hidden info). Tap carries `roomId` and resumes that match/result.
-  On/off toggle in the native menu; off cancels reminders and unregisters the FCM token.
-  Requires `google-services.json`, a token registered via `registerPush`, and (for server-sent
-  pushes) `FIREBASE_SERVICE_ACCOUNT` on Render.
+  Notifications are on by default with no in-app toggle (removed on request); turn them off/on
+  in Android settings, and a previously saved "off" preference is honored. Requires
+  `google-services.json`, a token registered via `registerPush`, and (for server-sent pushes)
+  `FIREBASE_SERVICE_ACCOUNT` on Render. ID-token verification/resume works without it via
+  Google's public Firebase keys.
 - **PWA features remain** on the website (notifications bell, install prompt, chat/match alerts,
   auto-update). The native app hides the PWA bell and uses the native channels.
 - **Render sleep** affects live availability/pushes, not the rules or local reminders (§6).
@@ -302,24 +312,31 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
   project upload key (cert SHA-256 `05:74:4E:56:…:15:88:50`). Use this for installation and
   in-place updates.
 - `mobile/dist\StateConquest-release-v1.aab` — 9,395,462 bytes, same upload key; for Play.
+- `mobile/dist\StateConquest-release-v6.apk` — 8,526,247 bytes, versionCode 6, versionName
+  1.0.5, signed with the upload key; removes the in-app alert button, sends the Firebase ID
+  token with the resume request, and keeps the one-time notification permission. Install over
+  v5/v4 (same key) with no uninstall.
+- `mobile/dist\StateConquest-release-v6.aab` — 9,396,071 bytes, same key/config; for Play.
+- v6 hashes: APK `E3236E7B818DBD9856503483646C482183E558179C51AE45815ECE7D04A90411`,
+  AAB `D57D6FAE9707AC427BD1C63AAD30639EF260064071B2707A430BFEE872B76D07`.
 - `mobile/dist\StateConquest-release-v4.apk` — 8,526,539 bytes, versionCode 4, versionName
   1.0.3, signed with the upload key; includes the Google/Firebase config, the fixed bridge
   (`clientId`), the resume/auth ordering fix and a one-time notification permission prompt.
-  Install over v3 (same key) with no uninstall.
+  Superseded by v6; kept for reference.
 - `mobile/dist\StateConquest-release-v4.aab` — 9,396,353 bytes, same key/config; for Play.
 - v4 hashes: APK `3CC6C1089B48DFD86F0CFE88EDC4565EB6DA9859E3907ADD125336A2497B2EB6`,
   AAB `86552A140262DA9AB4355B4EA7B7232A748843A816DA17995E15BCE76457ABEB`.
 - `mobile/dist\StateConquest-release-v3.apk` — 8,526,075 bytes, versionCode 3, versionName
   1.0.2, signed with the upload key; built with the provided `google-services.json` and the
   fixed Google bridge (`clientId`). Its resume could still race (resumeGame before the id
-  token) and re-prompted notification permissions. Kept for reference only; use v4.
+  token) and re-prompted notification permissions. Kept for reference only; use v6.
 - `mobile/dist\StateConquest-release-v3.aab` — 9,395,896 bytes, same key/config; for Play.
 - v3 hashes: APK `34F721A6BFA93ABEA2245AC323D7E8353B94F91CF3CC909A5D72A25DE94D450E`,
   AAB `AEE17625C0288021C552B3973B01CA3B85702C21629FEA1150B3B8D2F51447C5`.
 - `mobile/dist\StateConquest-release-v2.apk` — 8,526,079 bytes, versionCode 2, versionName
   1.0.1, signed with the upload key; built with the provided `google-services.json`, but its
   bridge passed `serverClientId`, so Android failed with "clientId must be provided." Kept for
-  reference only; use v3.
+  reference only; use v6.
 - `mobile/dist\StateConquest-release-v2.aab` — 9,395,908 bytes, same key/config; for Play.
 - v2 hashes: APK `CAF381E258D8CCFEC89A046CCC264F54E24FE629F7ECD1BED8D6D92FACA499A8`,
   AAB `BB1DDFB4216D6C170358638D61F2EB61875D7CBB939BAA89C2F95D59492F14C6`.
@@ -332,10 +349,10 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
 
 ### Not verified (cannot be in this environment)
 - **No physical Android/iOS device run**: the APK/AAB are built and signature-verified, but
-  not installed on hardware. The v4 build includes the Google/Firebase config, the fixed
-  resume/auth ordering and the one-time permission prompt, but the real Google sign-in sheet,
-  FCM delivery, notification permission/reminders, back gesture, safe-area, performance or
-  over-the-top update test still need a device.
+  not installed on hardware. The v6 build includes the Google/Firebase config, the alert-button
+  removal, the resume/auth ordering and the one-time permission prompt, but the real Google
+  sign-in sheet, FCM delivery, notification permission/reminders, back gesture, safe-area,
+  performance or over-the-top update test still need a device.
 - **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
   to produce a build. Its steps mirror the manual CLI steps. This token cannot push
   `.github/workflows/`; add the YAML via the web UI or use a token with the `workflow` scope.
@@ -346,15 +363,18 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
   are required for signing/build).
 
 ### Real-device test checklist (after building)
-1. Install the debug/release APK; check app name/icon/splash. Email sign-in; start a quick solo
-   match; background it and return — same screen/seat/match. Force-stop and reopen — resume.
-   Background past the grace and return — expected `gameLost`/menu (or a result if the match ended).
+1. Install v6 over the previous release (or the debug APK for a first smoke test); check app
+   name/icon/splash. Email sign-in; start a quick solo match; background it and return — same
+   screen/seat/match. Force-stop and reopen — resume. Background past the grace and return —
+   expected `gameLost`/menu (or a result if the match ended). Confirm there is no in-app alert
+   button and that notifications are on by default after the one-time OS prompt.
 2. Google sign-in (native sheet); confirm account, matchmaking, and that no web popup appears.
 3. Enable notifications; allow the permission. Trigger a live alert (a friend presses Ready,
    sends a trade offer, proposes a pact, or a pact breaks). Confirm the tap opens the right
-   match/result. Toggle off/on; confirm token unregistration/registration. Test reminder timing
-   (temporarily lower the 1/3/7-day offsets for a smoke test) and confirm no night alerts and
-   at most 3 pending reminders.
+   match/result. There is no in-app alert toggle (removed on request): turn notifications off/on
+   in Android settings (Notifications > State Conquest) and return to the app to confirm the push
+   token is unregistered/re-registered. Test reminder timing (temporarily lower the 1/3/7-day
+   offsets for a smoke test) and confirm no night alerts and at most 3 pending reminders.
 4. Custom match: create/join code, both Ready, one surrenders/leaves; winner sees the result.
    Then install the next build over the top; confirm data/settings preserved, versionCode bump,
    and the new icon (reboot/clear launcher cache if the icon lags).
