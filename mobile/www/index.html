@@ -380,7 +380,8 @@
   .mapBtn i { width:11px; height:11px; border-radius:50%; display:inline-block; border:1px solid rgba(255,255,255,.4); box-shadow:0 0 6px rgba(255,255,255,.15); }
   .mapBtn.active { background:linear-gradient(180deg, var(--crimson-bright), var(--crimson)); border-color:rgba(242,201,107,.75); box-shadow:0 4px 12px rgba(207,74,55,.25); }
   #menuBg { position:fixed; inset:0; width:100%; height:100%; z-index:0; pointer-events:none; }
-  #authScreen, #menu, #customSetupScreen, #customLobbyScreen { position:relative; z-index:1; }
+  #authScreen, #menu { position:relative; z-index:1; }
+  #customSetupScreen, #customLobbyScreen, #quickWaitScreen { position:relative; z-index:90; }
   #muteBtn { position:fixed; top:12px; right:12px; z-index:50; width:42px; height:42px; padding:0; border-radius:50%; font-size:17px; letter-spacing:0;
     background:rgba(21,26,36,.8); border:1px solid rgba(212,169,74,.45); backdrop-filter:blur(6px); }
   #menu h1 { font-size:clamp(30px, 8vw, 46px); letter-spacing:clamp(2px, 1vw, 5px); line-height:1.05; text-transform:uppercase; max-width:94vw;
@@ -503,6 +504,163 @@
     .screenPanel.rulesPanel { padding:16px 14px; gap:10px; }
     #gameModeRow { gap:7px; }
   }
+
+  /* --- State Conquest lobby / rewards UI (v12) --- */
+  #scLobby {
+    position:fixed; inset:0; z-index:80; display:none; overflow-y:auto; overscroll-behavior:contain;
+    color:#f4eff2; font-family:'Inter', -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+    background:
+      radial-gradient(ellipse 900px 520px at 50% -10%, rgba(63,123,255,.35), transparent 62%),
+      radial-gradient(ellipse 700px 420px at 92% 108%, rgba(255,212,77,.14), transparent 60%),
+      repeating-linear-gradient(135deg, rgba(255,255,255,.018) 0 2px, transparent 2px 28px),
+      #0a0d38;
+    padding:max(18px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom));
+  }
+  #scLobby[hidden] { display:none !important; }
+  .sc-wrap { width:min(1180px, 100%); margin:0 auto; }
+  .sc-top { display:flex; align-items:center; justify-content:space-between; gap:14px; margin:0 0 16px; }
+  .sc-brand { display:flex; align-items:center; gap:12px; min-width:0; }
+  .sc-brand .crest { width:58px; height:58px; flex:0 0 auto; filter:drop-shadow(0 8px 22px rgba(212,169,74,.35)); }
+  .sc-brand h1 { margin:0; font-family:'Cinzel', serif; font-size:clamp(24px, 4.4vw, 40px); line-height:1; letter-spacing:1.5px; text-transform:uppercase;
+    background:linear-gradient(100deg,#8a6a2c,#f2c96b 42%,#fff3c4 50%,#f2c96b 58%,#8a6a2c); background-size:250% 100%;
+    -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .sc-brand p { margin:4px 0 0; color:#aebcf5; font-size:12px; letter-spacing:1.4px; text-transform:uppercase; }
+  .sc-coin-pill { display:flex; align-items:center; gap:9px; min-height:54px; padding:8px 16px; border-radius:16px;
+    background:linear-gradient(180deg,#101a5c,#0b1130); border:1px solid rgba(242,201,107,.55);
+    box-shadow:0 7px 0 #070b30, 0 14px 28px rgba(0,0,0,.45); font-family:'Cinzel',serif; font-size:24px; color:#fff; white-space:nowrap; }
+  .sc-coin-pill .coin { width:24px; height:24px; border-radius:50%; background:radial-gradient(circle at 35% 30%,#fff3b0,#f5b301 60%,#a86f00); box-shadow:0 0 10px rgba(242,201,107,.55); }
+  .sc-main { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.02fr); gap:18px; align-items:start; }
+  .sc-left, .sc-right { display:flex; flex-direction:column; gap:12px; min-width:0; }
+  .sc-commander { display:flex; align-items:center; gap:14px; padding:16px; border-radius:18px;
+    background:linear-gradient(180deg,rgba(29,36,50,.92),rgba(15,19,28,.9)); border:1px solid rgba(212,169,74,.32);
+    box-shadow:0 18px 44px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.07); }
+  .sc-commander .crest { width:76px; height:76px; flex:0 0 auto; }
+  .sc-commander .who { flex:1 1 auto; min-width:0; }
+  .sc-commander .who h2 { margin:0; font-family:'Cinzel',serif; font-size:22px; color:#fff; letter-spacing:.6px; }
+  .sc-commander .who p { margin:3px 0 0; color:#aebcf5; font-size:13px; }
+  .sc-xp { height:12px; margin-top:9px; border-radius:999px; background:#0008; overflow:hidden; border:1px solid rgba(255,255,255,.08); }
+  .sc-xp i { display:block; height:100%; background:linear-gradient(90deg,#52e36b,#a8f56b); border-radius:999px; transition:width .5s ease; }
+  .sc-xp-label { display:flex; justify-content:space-between; gap:8px; margin-top:5px; color:#93a0b8; font-size:11px; }
+  .sc-league { padding:18px; border-radius:18px; background:linear-gradient(180deg,#101a5c,#0b1130); border:1px solid rgba(242,201,107,.45);
+    box-shadow:0 8px 0 #070b30, 0 18px 36px rgba(0,0,0,.4); text-align:center; }
+  .sc-league h3 { margin:0; font-family:'Cinzel',serif; font-size:28px; color:#ffd44d; letter-spacing:1px; }
+  .sc-league p { margin:6px 0 10px; color:#fff; font-size:22px; font-weight:700; }
+  .sc-progress { height:14px; border-radius:999px; background:#0008; overflow:hidden; border:1px solid rgba(255,255,255,.1); }
+  .sc-progress i { display:block; height:100%; background:linear-gradient(90deg,#ffd44d,#ff9d00); border-radius:999px; }
+  .sc-league small { display:block; margin-top:7px; color:#aebcf5; font-size:13px; }
+  .sc-action { position:relative; width:100%; min-height:72px; padding:14px 20px; border:0; border-radius:18px; cursor:pointer;
+    font-family:'Cinzel',serif; font-size:22px; color:#fff; letter-spacing:.6px; text-align:center;
+    box-shadow:0 8px 0 rgba(0,0,0,.35), 0 16px 30px rgba(0,0,0,.35), inset 0 3px 0 rgba(255,255,255,.35);
+    transition:transform .15s ease, filter .15s ease; }
+  .sc-action:hover { transform:translateY(-2px); filter:brightness(1.08); }
+  .sc-action:active { transform:translateY(1px); }
+  .sc-action:disabled { opacity:.55; cursor:not-allowed; transform:none; }
+  .sc-action small { display:block; margin-top:4px; font-family:'Inter',sans-serif; font-size:12px; letter-spacing:0; opacity:.92; }
+  .sc-daily { background:linear-gradient(180deg,#ff5d73,#b52a42); box-shadow:0 8px 0 #7d1828, 0 16px 30px rgba(0,0,0,.35), inset 0 3px 0 rgba(255,255,255,.35); }
+  .sc-missions { background:linear-gradient(180deg,#33c978,#14763f); box-shadow:0 8px 0 #0c4d29, 0 16px 30px rgba(0,0,0,.35), inset 0 3px 0 rgba(255,255,255,.35); }
+  .sc-shop { background:linear-gradient(180deg,#b26bff,#63269f); box-shadow:0 8px 0 #3d1768, 0 16px 30px rgba(0,0,0,.35), inset 0 3px 0 rgba(255,255,255,.35); }
+  .sc-leaderboard { background:linear-gradient(180deg,#2fb4ff,#12679c); box-shadow:0 8px 0 #0b4260, 0 16px 30px rgba(0,0,0,.35), inset 0 3px 0 rgba(255,255,255,.35); }
+  .sc-solo { background:linear-gradient(180deg,#2fb4ff,#12679c); }
+  .sc-custom { background:linear-gradient(180deg,#33c978,#14763f); }
+  .sc-battle { background:linear-gradient(180deg,#ffe45c,#ff9d00); color:#5a2600; font-size:48px; box-shadow:0 8px 0 #a85400, 0 18px 36px rgba(0,0,0,.4), inset 0 3px 0 #fff6; }
+  .sc-change { width:100%; min-height:54px; margin-top:4px; border-radius:16px; background:linear-gradient(180deg,#101a5c,#0b1130);
+    border:1px solid rgba(242,201,107,.4); color:#fff; font-family:'Cinzel',serif; font-size:18px; letter-spacing:.6px; cursor:pointer;
+    box-shadow:0 6px 0 #070b30; }
+  .sc-change:hover { border-color:rgba(242,201,107,.9); }
+  .sc-status { color:#93a0b8; font-size:12px; min-height:16px; text-align:center; }
+  .sc-loading-overlay, .sc-match-loading { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px;
+    background:rgba(6,10,18,.97); color:#f4eff2; text-align:center; }
+  .sc-loading-overlay[hidden], .sc-match-loading[hidden] { display:none !important; }
+  .sc-loading-card { width:min(420px, 100%); padding:28px 24px; border-radius:20px; background:linear-gradient(180deg,#1d2432,#0d111a);
+    border:1px solid rgba(242,201,107,.4); box-shadow:0 30px 80px rgba(0,0,0,.7); }
+  .sc-loading-card .crest { width:78px; height:78px; margin:0 auto 12px; display:block; }
+  .sc-loading-card h2 { margin:0 0 6px; font-family:'Cinzel',serif; font-size:24px; color:#ffd44d; }
+  .sc-loading-card p { margin:0 0 16px; color:#aebcf5; font-size:14px; line-height:1.45; }
+  .sc-bar { height:14px; border-radius:999px; background:#0008; overflow:hidden; border:1px solid rgba(255,255,255,.1); }
+  .sc-bar i { display:block; height:100%; width:0%; background:linear-gradient(90deg,#f2c96b,#fff0b0); border-radius:999px; transition:width .4s ease; }
+  .sc-percent { margin-top:8px; color:#ffd44d; font-family:'Cinzel',serif; font-size:20px; }
+  .sc-tip { min-height:38px; margin-top:14px; color:#93a0b8; font-size:12.5px; line-height:1.4; }
+  .sc-modal { position:fixed; inset:0; z-index:1100; display:flex; align-items:center; justify-content:center; padding:18px; background:rgba(4,8,14,.9); backdrop-filter:blur(6px); }
+  .sc-modal[hidden] { display:none !important; }
+  .sc-modal-card { width:min(620px, 100%); max-height:min(88vh, 820px); overflow-y:auto; padding:22px; border-radius:20px;
+    background:linear-gradient(180deg,#1b2230,#0d111a); border:1px solid rgba(242,201,107,.45);
+    box-shadow:0 30px 90px rgba(0,0,0,.75); }
+  .sc-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+  .sc-modal-head h2 { margin:0; font-family:'Cinzel',serif; font-size:26px; color:#ffd44d; }
+  .sc-x { width:44px; height:44px; border-radius:50%; background:rgba(255,255,255,.08); color:#fff; font-size:22px; border:1px solid rgba(255,255,255,.14); cursor:pointer; }
+  .sc-modal h3 { margin:18px 0 8px; font-family:'Cinzel',serif; font-size:20px; color:#fff; }
+  .sc-modal p { color:#b9c2d4; line-height:1.5; font-size:14px; }
+  .sc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; }
+  .sc-item { padding:14px; border-radius:14px; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.1); text-align:center; }
+  .sc-item .ic { font-size:34px; line-height:1.1; }
+  .sc-item b { display:block; margin:6px 0 2px; color:#fff; font-size:15px; }
+  .sc-item span { color:#93a0b8; font-size:12px; }
+  .sc-item button { margin-top:10px; width:100%; min-height:44px; padding:9px 10px; font-size:12px; border-radius:10px; border:1px solid rgba(242,201,107,.4);
+    background:linear-gradient(180deg,#f2c96b,#c99a35); color:#241604; font-family:'Cinzel',serif; cursor:pointer; }
+  .sc-item button.secondary { background:rgba(255,255,255,.08); color:#fff; border-color:rgba(255,255,255,.16); }
+  .sc-item button:disabled { opacity:.45; cursor:not-allowed; }
+  .sc-mission { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px; border-radius:14px; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.1); margin-bottom:10px; }
+  .sc-mission .txt { flex:1 1 auto; min-width:0; }
+  .sc-mission b { display:block; color:#fff; font-size:15px; }
+  .sc-mission small { color:#93a0b8; font-size:12px; }
+  .sc-mission button { flex:0 0 auto; min-height:44px; padding:9px 12px; border-radius:10px; border:1px solid rgba(242,201,107,.4); background:linear-gradient(180deg,#f2c96b,#c99a35); color:#241604; font-family:'Cinzel',serif; font-size:12px; cursor:pointer; }
+  .sc-mission button:disabled { opacity:.4; cursor:not-allowed; }
+  .sc-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid rgba(255,255,255,.08); }
+  .sc-row:last-child { border-bottom:0; }
+  .sc-row b { color:#fff; }
+  .sc-row span { color:#93a0b8; font-size:13px; }
+  .sc-btn { min-height:46px; padding:11px 16px; border-radius:11px; border:1px solid rgba(242,201,107,.45); background:linear-gradient(180deg,#f2c96b,#c99a35); color:#241604; font-family:'Cinzel',serif; font-size:14px; cursor:pointer; }
+  .sc-btn.secondary { background:rgba(255,255,255,.08); color:#fff; border-color:rgba(255,255,255,.16); }
+  .sc-btn.danger { background:linear-gradient(180deg,#d9534f,#8f2b28); color:#fff; border-color:rgba(255,255,255,.25); }
+  .sc-btn:disabled { opacity:.5; cursor:not-allowed; }
+  .sc-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+  .sc-actions .sc-btn { flex:1 1 150px; }
+  .swatch { width:46px; height:46px; border-radius:50%; border:4px solid rgba(255,255,255,.35); cursor:pointer; box-shadow:0 3px 10px rgba(0,0,0,.4); }
+  .swatch.selected { border-color:#ffd44d; box-shadow:0 0 0 3px rgba(242,201,107,.35), 0 3px 10px rgba(0,0,0,.4); }
+  .sc-hist-row { padding:12px; border-radius:12px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); margin-bottom:8px; cursor:pointer; }
+  .sc-hist-row:hover { border-color:rgba(242,201,107,.55); }
+  .sc-hist-row .top { display:flex; justify-content:space-between; gap:10px; color:#fff; font-weight:600; }
+  .sc-hist-row .sub { color:#93a0b8; font-size:12px; margin-top:3px; }
+  .sc-toast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%) translateY(20px); z-index:1200; display:none; max-width:min(92vw,520px); padding:14px 18px; border-radius:14px; pointer-events:none;
+    background:#101a5c; border:1px solid rgba(242,201,107,.6); color:#fff; box-shadow:0 18px 50px rgba(0,0,0,.6); font-size:14px; line-height:1.4; }
+  .sc-toast.show { display:block; animation:scToast .25s ease-out; }
+  @keyframes scToast { from { opacity:0; transform:translateX(-50%) translateY(20px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
+  @media (max-width:900px) {
+    #scLobby { padding:16px 14px max(22px, env(safe-area-inset-bottom)); }
+    .sc-main { grid-template-columns:1fr; }
+    .sc-right { order:2; }
+    .sc-left { order:1; }
+    .sc-battle { min-height:100px; font-size:42px; }
+  }
+  @media (max-width:640px) {
+    #scLobby { padding:14px 12px max(20px, env(safe-area-inset-bottom)); }
+    .sc-top { margin-bottom:12px; align-items:flex-start; }
+    .sc-brand .crest { width:46px; height:46px; }
+    .sc-brand h1 { font-size:24px; letter-spacing:1px; }
+    .sc-brand p { font-size:10px; letter-spacing:1px; }
+    .sc-coin-pill { min-height:48px; padding:7px 12px; font-size:19px; gap:7px; }
+    .sc-coin-pill .coin { width:20px; height:20px; }
+    .sc-commander { padding:12px; gap:10px; }
+    .sc-commander .crest { width:58px; height:58px; }
+    .sc-commander .who h2 { font-size:18px; }
+    .sc-commander .who p { font-size:11.5px; }
+    .sc-action { min-height:64px; font-size:19px; padding:12px 14px; }
+    .sc-battle { min-height:92px; font-size:36px; }
+    .sc-league { padding:14px; }
+    .sc-league h3 { font-size:22px; }
+    .sc-league p { font-size:18px; }
+    .sc-change { min-height:48px; font-size:16px; }
+    .sc-modal-card { padding:18px 14px; max-height:92vh; }
+    .sc-modal-head h2 { font-size:22px; }
+    .sc-modal h3 { font-size:18px; }
+    .sc-grid { grid-template-columns:1fr 1fr; }
+    .sc-mission { align-items:flex-start; flex-direction:column; }
+    .sc-mission button { width:100%; }
+    .sc-actions .sc-btn { flex:1 1 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #scLobby *, #scLobby *::before, #scLobby *::after { animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; }
+  }
 </style>
 </head>
 <body>
@@ -529,6 +687,7 @@
     <button id="authSubmitBtn" type="button">Sign in</button>
     <div id="customDivider">or</div>
     <button id="googleBtn" type="button" class="secondary">Continue with Google</button>
+    <button id="guestBtn" type="button" class="secondary">Play as guest</button>
     <a id="forgotLink" href="#">Forgot password?</a>
   </div>
 </div>
@@ -766,6 +925,8 @@ window.returnToMenu = function returnToMenu() {
   ["gameDiv","banner","rulesScreen","clientErrorMsg"].forEach((id) => { const e = el(id); if (e) e.style.display = "none"; });
   const ceBtn = el("clientErrorReturnBtn"); if (ceBtn) ceBtn.style.display = "none";
   el("menu").style.display = "flex";
+  const lobby = document.getElementById("scLobby");
+  if (lobby && currentProfile) lobby.style.display = "block"; else if (lobby) lobby.style.display = "none";
   if (typeof statusEl !== "undefined") statusEl.textContent = "";
   try { draw(); } catch (_) {}
 };
@@ -946,6 +1107,7 @@ let soloBots = 3;              // Solo: 1-5 bots (plus you)
 let customBots = 1;            // Custom: bots the host adds at start (0..players-1)
 let pactsEnabled = true;       // Diplomacy: peace pacts on/off (solo + custom host)
 let setupContext = "custom";   // "solo" | "quick" | "custom"
+let setupOpen = false;
 let setupDifficulty = "normal";
 let myLobbyCode = null;
 let currentLobbyData = null;
@@ -1335,11 +1497,14 @@ function renderSetupPacts() {
 }
 
 function setSetupContext(ctx) {
+  setupOpen = true;
   setupContext = ctx;
   customError.textContent = "";
   normalizeSetup();
   renderSetupScreen();
   menu.style.display = "none";
+  var lobbyEl = document.getElementById("scLobby");
+  if (lobbyEl) lobbyEl.style.display = "none";
   quickWaitScreen.style.display = "none";
   customLobbyScreen.style.display = "none";
   customSetupScreen.style.display = "flex";
@@ -1523,7 +1688,14 @@ function showMenuWithProfile() {
   profileName.textContent = "👤 " + currentProfile.displayName;
   profileStats.textContent = `${currentProfile.wins} wins / ${currentProfile.gamesPlayed} games`;
   authScreen.style.display = "none";
-  menu.style.display = "flex";
+  const lobby = document.getElementById("scLobby");
+  if (lobby) {
+    menu.style.display = "none";
+    lobby.style.display = "block";
+    if (typeof refreshProfile === "function") refreshProfile();
+  } else {
+    menu.style.display = "flex";
+  }
 }
 
 // ---- FIREBASE INIT (wrapped: if this fails, buttons above still work) ----
@@ -1739,19 +1911,23 @@ document.getElementById("onlineBtn").onclick = () => showSetupFromMenu("quick");
 document.getElementById("customMatchBtn").onclick = () => showSetupFromMenu("custom");
 
 document.getElementById("backFromCustomSetupBtn").onclick = () => {
+  setupOpen = false;
   customSetupScreen.style.display = "none";
   quickWaitScreen.style.display = "none";
   customError.textContent = "";
-  menu.style.display = "flex";
+  if (document.getElementById("scLobby")) document.getElementById("scLobby").style.display = "block";
+  else menu.style.display = "flex";
   if (typeof statusEl !== "undefined") statusEl.textContent = "";
 };
 
 document.getElementById("leaveLobbyBtn").onclick = () => {
+  setupOpen = false;
   if (socket) socket.emit("leaveCustomMatch");
   myLobbyCode = null;
   currentLobbyData = null;
   customLobbyScreen.style.display = "none";
-  menu.style.display = "flex";
+  if (document.getElementById("scLobby")) document.getElementById("scLobby").style.display = "block";
+  else menu.style.display = "flex";
 };
 
 function setupError(msg) {
@@ -2306,46 +2482,12 @@ socket.on("troopMove", ({ from, to, amount, owner, duration }) => {
   } catch (e) { logClientError("troopMove", e); }
 });
 
-// ---- Client-side history recording: writes the finished match to this user's
-// own history + counters, so history saves even when the server has no Firebase
-// service account (FIREBASE_SERVICE_ACCOUNT). The server still records too when
-// that env var is set; lastHistorySignature prevents a double-write on reconnect.
-let lastHistorySignature = null;
+// ---- Server-authoritative result recording ----
+// The client never writes wins/gamesPlayed/history/rewards. The game server
+// (Firebase Admin) writes them once per finished match. The old client fallback
+// is intentionally disabled so old clients cannot write pre-reset/legacy data.
 function recordClientResult(ev) {
-  try {
-    if (ev.serverRecorded) return;                                // server wrote it authoritatively
-    if (!db || !currentProfile || !currentProfile.playerId) return;
-    if (spectating && !surrendered) return;                       // pure spectator
-    if (!state || !state.players || !state.players[myId]) return; // not a participant
-    const stats = (ev.stats && ev.stats[myId]) || {};
-    const draw = !!ev.draw || ev.reason === "draw" || (Array.isArray(ev.winners) && ev.winners.length === 0);
-    const didWin = !draw && Array.isArray(ev.winners) && ev.winners.includes(myId);
-    const result = draw ? "draw" : (didWin ? "win" : "loss");
-    const sig = result + "|" + (ev.map || "") + "|" + (ev.seconds || 0) + "|" + (ev.winners || []).join(",");
-    if (sig === lastHistorySignature) return;
-    lastHistorySignature = sig;
-    const entry = {
-      result, timestamp: Date.now(),
-      map: ev.map || (state.settings && state.settings.map) || "classic",
-      mode: ev.solo ? "Solo" : (ev.teamMode ? "Team" : "Online"),
-      gameMode: ev.gameMode || "rapid",
-      countries: ev.countries || (state.countries ? state.countries.length : 0),
-      players: ev.players || (state.players ? Object.keys(state.players).length : 0),
-      seconds: ev.seconds || 0,
-      captures: stats.captures || 0, conquered: stats.conquered || 0, claimed: stats.claimed || 0, peak: stats.peak || 0,
-      captured: Array.isArray(stats.captured) ? stats.captured : []
-    };
-    db.ref("users/" + currentProfile.playerId + "/history").push(entry);
-    // bump only the counter fields on this user's own profile (targeted update,
-    // not a full-node write, so other keys are untouched)
-    const p = currentProfile;
-    db.ref("users/" + currentProfile.playerId).update({
-      gamesPlayed: (Number(p.gamesPlayed) || 0) + 1,
-      wins: result === "win" ? (Number(p.wins) || 0) + 1 : (p.wins === undefined ? 0 : Number(p.wins)),
-      captures: (Number(p.captures) || 0) + entry.captures,
-      conquered: (Number(p.conquered) || 0) + entry.conquered
-    });
-  } catch (e) { logClientError("recordClientResult", e); }
+  return;
 }
 
 socket.on("gameOver", ({ winners, names, teamMode, reason, round, stats, seconds, map, gameMode, countries, players, solo, draw, sideKey, serverRecorded }) => {
@@ -6086,5 +6228,825 @@ function releaseMyStates(st) {
 </script>
 <script>window.__SC_GOOGLE_CLIENT_ID__ = "502275475438-67gmun24iti65i8cdukhorr5gjho5uqk.apps.googleusercontent.com";</script>
 <script src="mobile-bridge.js"></script>
+</body>
+<script>
+/* ==========================================================================
+   State Conquest v12 lobby / rewards UI
+   All coins, XP, trophies, purchases, daily rewards, missions and history are
+   read from or written to the server through authenticated Admin transactions.
+   The browser never grants these values itself.
+   ========================================================================== */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var API_BASE = (typeof SERVER_URL !== "undefined" && SERVER_URL ? SERVER_URL : "https://concure-state.onrender.com").replace(/\/+$/, "");
+  var profile = null;
+  var profileReady = false;
+  var profileError = "";
+  var lastLevelAt = 0;
+  var lastLevelUps = 0;
+  var lastLevelCoins = 0;
+  var firstProfile = true;
+  var busy = false;
+  var bootDone = false;
+  var matchLoadingTimer = null;
+  var TIPS = [
+    "Tip: protect your capital.",
+    "Tip: take empty states first.",
+    "Tip: attack only when your army outnumbers the defenders.",
+    "Tip: plan your next move before the round starts.",
+    "Tip: use free flag colours and cosmetics for style, not power.",
+    "Tip: daily missions and the daily reward refresh every day."
+  ];
+  var tipIndex = 0;
+  var bootGen = 0;
+  var bootTimer = null;
+
+  function money(n) {
+    return Number(n || 0).toLocaleString();
+  }
+  function fmt(n) { return money(n); }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function token() {
+    return (auth && auth.currentUser) ? auth.currentUser.getIdToken() : Promise.resolve(null);
+  }
+  function api(path, opts) {
+    opts = opts || {};
+    if ((opts.method || "GET").toUpperCase() === "GET") {
+      var sep = path.indexOf("?") === -1 ? "?" : "&";
+      path = path + sep + "_=" + Date.now() + "-" + Math.floor(Math.random() * 1000000);
+    }
+    return token().then(function (t) {
+      if (!t) return Promise.reject(new Error("Sign in required."));
+      var headers = Object.assign({}, opts.headers || {}, { Authorization: "Bearer " + t });
+      if (opts.body) headers["Content-Type"] = "application/json";
+      return fetch(API_BASE + path, Object.assign({}, opts, { headers: headers, cache: "no-store" }));
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok || j.ok === false) throw new Error(j.error || ("Request failed (" + r.status + ")"));
+        return j;
+      });
+    });
+  }
+  function toast(msg) {
+    var t = $("scToast");
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { t.classList.remove("show"); }, 3200);
+  }
+  function setStatus(msg) {
+    var el = $("scStatus");
+    if (el) el.textContent = msg || "";
+  }
+  function applyProfile(p) {
+    if (!p) return;
+    profile = p;
+    profileReady = true;
+    profileError = "";
+    currentProfile = Object.assign({}, currentProfile || {}, p, {
+      playerId: p.uid || (currentProfile && currentProfile.playerId),
+      wins: p.wins || 0,
+      gamesPlayed: p.gamesPlayed || 0
+    });
+    if (profileName) profileName.textContent = "👤 " + currentProfile.displayName;
+    if (profileStats) profileStats.textContent = p.wins + " wins / " + p.gamesPlayed + " games";
+    renderLobby();
+    if (firstProfile) {
+      lastLevelAt = Number(p.lastLevelUpAt || 0);
+      lastLevelUps = Number(p.lastLevelUps || 0);
+      lastLevelCoins = Number(p.lastLevelUpCoins || 0);
+      firstProfile = false;
+    } else {
+      checkLevelUp(p);
+    }
+  }
+  function refreshProfile() {
+    if (!auth || !auth.currentUser) return Promise.resolve();
+    return api("/api/profile").then(function (j) {
+      applyProfile(j.profile);
+      setStatus("");
+      return j.profile;
+    }).catch(function (e) {
+      profileError = e.message;
+      if (!profile && currentProfile) {
+        profile = {
+          uid: currentProfile.playerId, displayName: currentProfile.displayName || "Player",
+          coins: 0, xp: 0, level: 1, nextLevelXp: 100, trophies: 500, trophyTier: "Bronze",
+          trophiesToNextTier: 0, gamesPlayed: currentProfile.gamesPlayed || 0, wins: currentProfile.wins || 0,
+          captures: 0, conquered: 0, realWins: 0, items: [], catalog: {}, daily: { claimed: false, amount: 50 },
+          missions: [], history: [], display: {}
+        };
+        renderLobby();
+      }
+      setStatus("Server rewards are unavailable. " + (profileError || ""));
+      return null;
+    });
+  }
+  function renderLobby() {
+    var root = $("scLobby");
+    if (!root) return;
+    var p = profile;
+    if (!p) return;
+    var xp = Number(p.xp || 0), next = Number(p.nextLevelXp || p.level * 100 - xp || 100);
+    var pct = Math.max(0, Math.min(100, next > 0 ? Math.round((xp / (xp + next)) * 100) : 100));
+    var claimed = (p.missions || []).filter(function (m) { return m.claimed; }).length;
+    var daily = p.daily || {};
+    var league = p.trophyTier || "Bronze";
+    if (!/league/i.test(league)) league += " League";
+    var toNext = Number(p.trophiesToNextTier || 0);
+    var nextReset = daily.nextResetInMs ? Math.max(0, Number(daily.nextResetInMs)) : 0;
+    var resetText = nextReset > 0 ? "New missions in " + fmtDuration(nextReset) : "New missions today";
+    $("scCoins").textContent = fmt(p.coins);
+    $("scLevel").textContent = "Level " + (p.level || 1);
+    if ($("scName")) $("scName").textContent = p.displayName || "Player";
+    $("scXpFill").style.width = pct + "%";
+    $("scXpLabel").innerHTML = esc(xp) + " XP / " + esc(next) + " to level " + (Number(p.level || 1) + 1);
+    $("scDailyText").textContent = daily.claimed ? "Claimed today" : "Claim " + fmt(daily.amount || 50) + " coins";
+    $("scMissionsText").textContent = claimed + "/" + ((p.missions || []).length || 3) + " claimed";
+    $("scLeagueTitle").textContent = league;
+    $("scTrophies").textContent = fmt(p.trophies) + " trophies";
+    $("scToNext").textContent = toNext > 0 ? fmt(toNext) + " to " + nextTierName(league) : "Top tier";
+    $("scProgressBar").style.width = Math.max(0, Math.min(100, p.trophies >= 2000 ? 100 : Math.round((p.trophies / 2000) * 100))) + "%";
+    $("scHistoryCount").textContent = ((p.history || []).length) + " matches";
+    $("scStatus").textContent = profileError ? "Server rewards are unavailable. Purchases and claims need the game server." : "";
+  }
+  function nextTierName(tier) {
+    return tier === "Bronze" ? "Silver" : tier === "Silver" ? "Gold" : tier === "Gold" ? "Platinum" : tier === "Platinum" ? "Diamond" : "Diamond";
+  }
+  function fmtDuration(ms) {
+    var s = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    if (h > 0) return h + " h " + m + " min";
+    return Math.max(1, m) + " min";
+  }
+  function showLobby() {
+    var lobby = $("scLobby");
+    if (!lobby) return;
+    if (setupOpen) return;
+    function visible(el) { return !!(el && getComputedStyle(el).display !== "none"); }
+    if (visible($("customSetupScreen")) || visible($("quickWaitScreen")) || visible($("customLobbyScreen"))) return;
+    lobby.style.display = "block";
+    if ($("menu")) $("menu").style.display = "none";
+    if ($("authScreen")) $("authScreen").style.display = "none";
+    refreshProfile();
+  }
+  function hideLobby() {
+    var lobby = $("scLobby");
+    if (lobby) lobby.style.display = "none";
+  }
+  function openModal(title, body, opts) {
+    opts = opts || {};
+    var m = $("scModal");
+    if (!m) return;
+    $("scModalTitle").textContent = title;
+    $("scModalBody").innerHTML = body;
+    m.hidden = false;
+    m.style.display = "flex";
+    if (opts.onOpen) setTimeout(opts.onOpen, 30);
+  }
+  function closeModal() {
+    var m = $("scModal");
+    if (m) { m.hidden = true; m.style.display = "none"; }
+    $("scModalBody").innerHTML = "";
+  }
+  function openDaily() {
+    if (!profile) return;
+    var beforeCoins = profile.coins;
+    var d = profile.daily || {};
+    var claimed = !!(d.claimed && d.date === todayKeyClient());
+    var body = '<p style="font-size:17px;line-height:1.5">Claim your daily <b>' + fmt(d.amount || 50) + ' coins</b>. Coins buy cosmetics only - never troops or power.</p>' +
+      (claimed
+        ? '<p style="font-size:24px;color:#7fe39a">✅ Reward claimed today</p><button class="sc-btn secondary" data-close>Come back tomorrow</button>'
+        : '<button class="sc-btn" id="scClaimDaily" style="width:100%;margin-top:14px">Claim ' + fmt(d.amount || 50) + ' coins</button>') +
+      '<p style="margin-top:14px;color:#93a0b8;font-size:12px">New missions and the daily reset every day.</p>';
+    openModal("Daily reward", body, {
+      onOpen: function () {
+        var b = $("scClaimDaily");
+        if (b) b.addEventListener("click", async function () {
+          b.disabled = true; b.textContent = "Claiming...";
+          try { var j = await api("/api/daily/claim", { method: "POST", body: "{}" }); applyProfile(j.profile); closeModal(); toast("+" + fmt(j.profile.coins - beforeCoins) + " coins"); }
+          catch (e) { b.disabled = false; b.textContent = "Claim " + fmt(d.amount || 50) + " coins"; toast(e.message); }
+        });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function todayKeyClient() {
+    return new Date().toISOString().slice(0, 10);
+  }
+  function openMissions() {
+    if (!profile) return;
+    var ms = profile.missions || [];
+    var rows = ms.map(function (m) {
+      var pct = Math.max(0, Math.min(100, Math.round((m.progress / m.target) * 100)));
+      return '<div class="sc-mission"><div class="txt"><b>' + esc(m.title) + '</b><small>' + esc(m.progress) + "/" + esc(m.target) + ' · ' + fmt(m.reward) + ' coins</small><div class="sc-progress" style="margin-top:8px"><i style="width:' + pct + '%;background:linear-gradient(90deg,#33c978,#a8f56b)"></i></div></div>' +
+        '<button data-mission="' + esc(m.id) + '" ' + (m.claimed ? "disabled" : (!m.claimable ? "" : "")) + '>' + (m.claimed ? "Claimed" : m.claimable ? "Claim" : "In progress") + '</button></div>';
+    }).join("");
+    var reset = profile.daily && profile.daily.nextResetInMs ? fmtDuration(profile.daily.nextResetInMs) : "today";
+    var body = '<p>Three daily missions, 60 coins each. Complete them before the reset.</p>' + rows +
+      '<p style="color:#93a0b8;font-size:12px">' + esc(reset) + '</p>' +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-close>Close</button></div>';
+    openModal("Daily missions", body, {
+      onOpen: function () {
+        $("scModalBody").querySelectorAll("[data-mission]").forEach(function (b) {
+          b.addEventListener("click", async function () {
+            b.disabled = true; b.textContent = "Claiming...";
+            try {
+              var j = await api("/api/missions/claim", { method: "POST", body: JSON.stringify({ missionId: b.getAttribute("data-mission") }) });
+              applyProfile(j.profile);
+              openMissions();
+              toast("Mission claimed: +" + fmt(60) + " coins");
+            } catch (e) { b.disabled = false; b.textContent = "Claim"; toast(e.message); }
+          });
+        });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function itemIcon(id) {
+    if (id.indexOf("flag:") === 0) return "🚩";
+    if (id === "shield") return "🛡️";
+    if (id === "trophy") return "🏆";
+    if (id === "crown") return "👑";
+    if (id === "castle") return "🏰";
+    if (id.indexOf("cap:") === 0) return "🏛️";
+    if (id.indexOf("arrow:") === 0) return "➡️";
+    return "✨";
+  }
+  function itemOwned(id) { return !!(profile && profile.items && profile.items.indexOf(id) !== -1); }
+  function itemById(id) { return (profile && profile.catalog && profile.catalog[id]) || null; }
+  function openShop() {
+    if (!profile) return;
+    if (!profile.catalog) { toast("Shop data is not available. Check the game server."); return; }
+    var cats = ["Flag colours", "Display items", "Capital icons", "Attack arrows"];
+    var body = '<p style="color:#b9c2d4">Items change looks only. They never add troops or power.</p><div class="sc-grid" id="scShopGrid"></div>' +
+      '<p style="margin-top:12px;color:#93a0b8;font-size:12px">Current style is free. Flag colours and the shield are free.</p>';
+    openModal("Shop", body, {
+      onOpen: function () {
+        var grid = $("scShopGrid");
+        cats.forEach(function (cat) {
+          var items = Object.keys(profile.catalog).map(function (id) { return profile.catalog[id]; }).filter(function (it) { return it.category === cat; });
+          if (!items.length) return;
+          var head = document.createElement("h3");
+          head.textContent = cat;
+          grid.appendChild(head);
+          items.forEach(function (it) {
+            var owned = itemOwned(it.id);
+            var locked = "";
+            if (it.id === "trophy" && !owned) locked = "Needs 25 real-player wins";
+            if (it.id === "castle" && !owned) locked = "Unlocks at level 10";
+            var d = document.createElement("div");
+            d.className = "sc-item";
+            d.innerHTML = '<div class="ic">' + itemIcon(it.id) + '</div><b>' + esc(it.name) + '</b><span>' + esc(it.desc || "") + '</span>' +
+              '<button ' + (owned || locked ? "disabled" : "") + '>' + (owned ? "Owned" : locked ? locked : (it.price ? "Buy: " + fmt(it.price) : "Free")) + '</button>';
+            d.querySelector("button").addEventListener("click", function () {
+              if (owned) {
+                if (it.id.indexOf("flag:") === 0 || it.id.indexOf("cap:") === 0 || it.id.indexOf("arrow:") === 0) openDisplay();
+                else toast("Already owned.");
+                return;
+              }
+              if (locked) { toast(locked); return; }
+              if (it.price === 0) buyItem(it.id, true);
+              else openBuyConfirm(it);
+            });
+            grid.appendChild(d);
+          });
+        });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function openBuyConfirm(item) {
+    var body = '<h3>Buy ' + esc(item.name) + '?</h3><p><b>' + fmt(item.price) + ' coins</b></p><p>' + esc(item.desc || "") + '</p><p style="color:#93a0b8;font-size:12px">Cosmetics only. This purchase is charged once by the server.</p>' +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-cancel>Cancel</button><button class="sc-btn" id="scConfirmBuy">Buy</button></div>';
+    openModal("Buy " + item.name, body, {
+      onOpen: function () {
+        $("scConfirmBuy").addEventListener("click", function () { buyItem(item.id, false); });
+        $("scModalBody").querySelector("[data-cancel]").addEventListener("click", closeModal);
+      }
+    });
+  }
+  function buyItem(itemId, skipConfirm) {
+    if (!profile || busy) return;
+    var item = itemById(itemId);
+    if (!item) return;
+    busy = true;
+    var done = function (ok, msg) {
+      busy = false;
+      if (ok) { closeModal(); toast(msg); refreshProfile(); }
+      else toast(msg);
+    };
+    api("/api/purchase", { method: "POST", body: JSON.stringify({ itemId: itemId }) }).then(function (j) {
+      applyProfile(j.profile);
+      if (itemId.indexOf("flag:") === 0 || itemId.indexOf("cap:") === 0 || itemId.indexOf("arrow:") === 0) {
+        var patch = {};
+        if (itemId.indexOf("flag:") === 0) patch.selectedFlag = itemId;
+        if (itemId.indexOf("cap:") === 0) patch.selectedCapital = itemId;
+        if (itemId.indexOf("arrow:") === 0) patch.selectedArrow = itemId;
+        return api("/api/display", { method: "POST", body: JSON.stringify(patch) }).then(function (j2) { applyProfile(j2.profile); return j2; });
+      }
+      return j;
+    }).then(function () {
+      done(true, "Purchased: " + (item ? item.name : itemId));
+    }).catch(function (e) {
+      done(false, e.message);
+    });
+  }
+  function openLeaderboard() {
+    if (!profile) return;
+    openModal("Leaderboard", '<p id="scLbMsg">Loading...</p>', {
+      onOpen: function () {
+        api("/api/leaderboard").then(function (j) {
+          var entries = j.entries || [];
+          var selfIdx = -1;
+          for (var i = 0; i < entries.length; i++) if (entries[i].uid === profile.uid) { selfIdx = i; break; }
+          if (selfIdx < 0) {
+            entries = entries.concat([{ uid: profile.uid, displayName: profile.displayName, trophies: profile.trophies, level: profile.level, wins: profile.wins }]);
+            selfIdx = entries.length - 1;
+          }
+          var list = entries.slice(0, 20).map(function (e, i) {
+            var rank = i + 1;
+            var mine = e.uid === profile.uid;
+            return '<div class="sc-row" style="' + (mine ? "background:rgba(242,201,107,.1);border-radius:10px;padding:10px" : "") + '"><span><b>' + rank + '.</b> ' + esc(e.displayName) + (mine ? ' <span style="color:#ffd44d">(you)</span>' : "") + '</span><span>Level ' + esc(e.level) + " · " + fmt(e.trophies) + " trophies</span></div>";
+          }).join("");
+          $("scLbMsg").innerHTML = list + '<p style="color:#93a0b8;font-size:12px;margin-top:12px">Your rank: ' + (selfIdx + 1) + ". Rankings use server trophies.</p>";
+        }).catch(function (e) { $("scLbMsg").textContent = e.message; });
+      }
+    });
+  }
+  function openDisplay() {
+    if (!profile) return;
+    var colors = ["red", "blue", "green", "yellow", "purple", "white"];
+    var current = (profile.display && profile.display.flag) || "flag:red";
+    var swatches = colors.map(function (c) {
+      var id = "flag:" + c;
+      var on = current === id;
+      return '<button class="swatch ' + (on ? "selected" : "") + '" data-flag="' + id + '" style="background:' + (c === "white" ? "#ffffff" : c === "red" ? "#e8402a" : c === "blue" ? "#2fb4ff" : c === "green" ? "#33c978" : c === "yellow" ? "#ffc21f" : "#b26bff") + '" title="' + esc(c) + '"></button>';
+    }).join("");
+    function pickRows(title, items, selected, kind) {
+      if (!items.length) return "";
+      return '<h3>' + title + '</h3>' + items.map(function (it) {
+        var owned = itemOwned(it.id);
+        var on = selected === it.id;
+        return '<div class="sc-row"><span>' + (on ? "✅ " : "") + esc(it.name) + '</span>' +
+          '<button class="sc-btn secondary" data-' + kind + '="' + esc(it.id) + '"' + (owned ? "" : " disabled") + '>' + (owned ? (on ? "Selected" : "Use") : "Buy in Shop") + '</button></div>';
+      }).join("");
+    }
+    var capItems = Object.keys(profile.catalog || {}).map(function (id) { return profile.catalog[id]; }).filter(function (it) { return it.category === "Capital icons"; });
+    var arrowItems = Object.keys(profile.catalog || {}).map(function (id) { return profile.catalog[id]; }).filter(function (it) { return it.category === "Attack arrows"; });
+    var body = '<h3>Choose what to display</h3>' +
+      '<p style="color:#b9c2d4">My flag</p><div style="display:flex;gap:10px;flex-wrap:wrap">' + swatches + '</div>' +
+      '<div class="sc-row"><span>Shield</span><span>' + (itemOwned("shield") ? ((profile.display && profile.display.shield) ? "On" : "Off") : "Not owned") + '</span></div>' +
+      (itemOwned("shield") ? '<div class="sc-actions" style="margin-top:-4px"><button class="sc-btn secondary" id="scToggleShield">Toggle shield</button></div>' : '') +
+      '<div class="sc-row"><span>Trophy badge</span><span>' + fmt(profile.realWins || 0) + " / 25 wins</span></div>" +
+      '<div class="sc-row"><span>Crown</span><span>' + (itemOwned("crown") ? "Owned" : "1,500 coins") + '</span></div>' +
+      '<div class="sc-row"><span>Castle</span><span>' + (itemOwned("castle") ? "Owned" : "Unlocks at level 10") + '</span></div>' +
+      '<div class="sc-row"><span>Capital icon</span><span>' + esc(profile.display && profile.display.capital ? profile.display.capital : "None") + '</span></div>' +
+      '<div class="sc-row"><span>Attack arrow</span><span>' + esc(profile.display && profile.display.arrow ? profile.display.arrow : "None") + '</span></div>' +
+      pickRows("Capital icons", capItems, profile.display && profile.display.capital, "capital") +
+      pickRows("Attack arrows", arrowItems, profile.display && profile.display.arrow, "arrow") +
+      '<p style="color:#93a0b8;font-size:12px">Items change looks only. They never add troops or power.</p>' +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-close>Close</button></div>';
+    openModal("Choose what to display", body, {
+      onOpen: function () {
+        $("scModalBody").querySelectorAll("[data-flag]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            var id = b.getAttribute("data-flag");
+            var it = itemById(id);
+            if ((it && Number(it.price) === 0) || itemOwned(id)) setDisplay({ selectedFlag: id });
+            else buyItem(id, false);
+          });
+        });
+        var shieldToggle = $("scToggleShield");
+        if (shieldToggle) shieldToggle.addEventListener("click", function () {
+          setDisplay({ selectedShield: !!(profile.display && profile.display.shield) ? false : true });
+        });
+        $("scModalBody").querySelectorAll("[data-capital]").forEach(function (b) {
+          b.addEventListener("click", function () { setDisplay({ selectedCapital: b.getAttribute("data-capital") }); });
+        });
+        $("scModalBody").querySelectorAll("[data-arrow]").forEach(function (b) {
+          b.addEventListener("click", function () { setDisplay({ selectedArrow: b.getAttribute("data-arrow") }); });
+        });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function setDisplay(patch) {
+    api("/api/display", { method: "POST", body: JSON.stringify(patch) }).then(function (j) {
+      applyProfile(j.profile); closeModal(); toast("Display updated");
+    }).catch(function (e) { toast(e.message); });
+  }
+  function openHistory() {
+    if (!profile) return;
+    var rows = profile.history || [];
+    var wins = rows.filter(function (r) { return r.result === "win"; }).length;
+    var draws = rows.filter(function (r) { return r.result === "draw"; }).length;
+    var body = '<div class="sc-grid" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:12px">' +
+      '<div class="sc-item"><b>' + rows.length + '</b><span>Matches</span></div>' +
+      '<div class="sc-item"><b>' + wins + '</b><span>Wins</span></div>' +
+      '<div class="sc-item"><b>' + draws + '</b><span>Draws</span></div></div>' +
+      (rows.length ? rows.slice(0, 50).map(function (r) {
+        return '<div class="sc-hist-row" data-match="' + esc(r.matchId || "") + '"><div class="top"><span>' + (r.result === "win" ? "🏆 Win" : r.result === "draw" ? "🤝 Draw" : "💀 Loss") + " · " + esc(r.mode || "Game") + (r.gameMode ? " · " + esc(r.gameMode) : "") + '</span><span>' + fmt(r.rewards && r.rewards.coins ? "+" + r.rewards.coins : "0") + " coins</span></div>" +
+          '<div class="sub">' + new Date(r.timestamp || 0).toLocaleString() + " · " + Math.max(1, Math.round((r.seconds || 0) / 60)) + " min · " + esc(r.captures || 0) + " taken · rewards " + fmt(r.rewards && r.rewards.xp) + " XP / " + fmt(r.rewards && r.rewards.trophies) + " trophies</div></div>";
+      }).join("") : '<p style="text-align:center;padding:24px">No matches yet. Play your first battle to start your history.</p>') +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-close>Close</button></div>';
+    openModal("My history", body, {
+      onOpen: function () {
+        $("scModalBody").querySelectorAll("[data-match]").forEach(function (row) {
+          row.addEventListener("click", function () {
+            var r = rows.filter(function (x) { return (x.matchId || "") === row.getAttribute("data-match"); })[0];
+            if (r) openMatchDetails(r);
+          });
+        });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function openMatchDetails(r) {
+    var cap = Array.isArray(r.captured) ? r.captured : [];
+    var body = '<p><b>Result:</b> ' + (r.result === "win" ? "Win" : r.result === "draw" ? "Draw" : "Loss") + '</p>' +
+      '<p><b>Mode:</b> ' + esc(r.mode || "Game") + (r.gameMode ? " · " + esc(r.gameMode) : "") + ' · ' + esc(r.map || "") + '</p>' +
+      '<p><b>Players:</b> ' + esc(r.players || 0) + ' · <b>Countries:</b> ' + esc(r.countries || 0) + ' · <b>Duration:</b> ' + Math.max(1, Math.round((r.seconds || 0) / 60)) + " min</p>" +
+      '<p><b>Stats:</b> ' + esc(r.captures || 0) + " captured · " + esc(r.conquered || 0) + " taken from players · peak " + esc(r.peak || 0) + " states</p>" +
+      '<p><b>Rewards:</b> +' + fmt(r.rewards && r.rewards.coins) + " coins · +" + fmt(r.rewards && r.rewards.xp) + " XP · " + fmt(r.rewards && r.rewards.trophies) + " trophies</p>" +
+      (cap.length ? '<h3>Countries taken</h3><p>' + esc(cap.map(function (c) { return c.n + (c.f ? " (from " + c.f + ")" : ""); }).join(", ")) + '</p>' : "") +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-close>Close</button></div>';
+    openModal("Match details", body, {
+      onOpen: function () { $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); }); }
+    });
+  }
+  function openSettings() {
+    if (!profile) return;
+    var body = '<h3>Commander settings</h3>' +
+      '<div class="sc-row"><span>Display name</span><span id="scNameRow">' + esc(profile.displayName || "Player") + '</span></div>' +
+      '<div class="sc-actions"><button class="sc-btn secondary" id="scEditName">Change name</button><button class="sc-btn secondary" id="scOpenDisplay">Change my display</button></div>' +
+      '<h3>Progress</h3>' +
+      '<div class="sc-row"><span>Level</span><span>' + esc(profile.level) + '</span></div>' +
+      '<div class="sc-row"><span>Coins</span><span>' + fmt(profile.coins) + '</span></div>' +
+      '<div class="sc-row"><span>XP to next level</span><span>' + esc(profile.nextLevelXp) + '</span></div>' +
+      '<div class="sc-row"><span>Trophies</span><span>' + fmt(profile.trophies) + ' · ' + esc(profile.trophyTier) + (/league/i.test(profile.trophyTier) ? "" : " League") + '</span></div>' +
+      '<div class="sc-row"><span>Real-player wins</span><span>' + fmt(profile.realWins) + ' / 25</span></div>' +
+      '<div class="sc-row"><span>Matches</span><span>' + fmt(profile.gamesPlayed) + '</span></div>' +
+      '<div class="sc-row"><span>History</span><span>' + ((profile.history || []).length) + ' matches</span></div>' +
+      '<div class="sc-actions"><button class="sc-btn" id="scGoHistory">📜 My history</button>' +
+      (auth && auth.currentUser && auth.currentUser.isAnonymous ? '<button class="sc-btn" id="scSaveGoogle">Save with Google</button>' : '') +
+      '<button class="sc-btn danger" id="scLogout">Log out</button></div>' +
+      '<p style="color:#93a0b8;font-size:12px">Your coins and history stay saved when you sign out. Guest progress is only kept if you save with Google.</p>';
+    openModal("Commander settings", body, {
+      onOpen: function () {
+        $("scEditName").addEventListener("click", function () { closeModal(); openName(); });
+        $("scOpenDisplay").addEventListener("click", function () { closeModal(); openDisplay(); });
+        $("scGoHistory").addEventListener("click", function () { closeModal(); openHistory(); });
+        var sg = $("scSaveGoogle"); if (sg) sg.addEventListener("click", saveGuestWithGoogle);
+        $("scLogout").addEventListener("click", openLogout);
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function openName() {
+    var body = '<h3>Change name</h3><p>3 to 20 characters. Your display name is saved to your profile.</p>' +
+      '<input id="scNameInput" class="authField" style="width:100%;min-height:48px;margin:10px 0" maxlength="20" value="' + esc(profile.displayName || "") + '" />' +
+      '<div class="sc-actions"><button class="sc-btn secondary" data-cancel>Cancel</button><button class="sc-btn" id="scSaveName">Save</button></div>';
+    openModal("Change name", body, {
+      onOpen: function () {
+        $("scSaveName").addEventListener("click", async function () {
+          var name = $("scNameInput").value.trim();
+          if (name.length < 3 || name.length > 20) { toast("Name must be 3-20 characters."); return; }
+          try {
+            var j = await api("/api/display-name", { method: "POST", body: JSON.stringify({ name: name }) });
+            applyProfile(j.profile);
+            closeModal();
+            toast("Name updated");
+          } catch (e) { toast("Could not save name: " + e.message); }
+        });
+        $("scModalBody").querySelector("[data-cancel]").addEventListener("click", closeModal);
+      }
+    });
+  }
+  function openLogout() {
+    var guest = !!(auth && auth.currentUser && auth.currentUser.isAnonymous);
+    var body = guest
+      ? '<p><b>Log out as guest?</b> Your guest progress will be lost. Save with Google first.</p>' +
+        '<div class="sc-actions"><button class="sc-btn" id="scSaveGoogle2">Save with Google</button><button class="sc-btn secondary" data-stay>Stay</button><button class="sc-btn danger" id="scLogoutNow">Log out</button></div>'
+      : '<p><b>Sign out?</b> Your coins and history stay saved.</p>' +
+        '<div class="sc-actions"><button class="sc-btn secondary" data-stay>Stay</button><button class="sc-btn danger" id="scLogoutNow">Log out</button></div>';
+    openModal(guest ? "Log out as guest?" : "Sign out?", body, {
+      onOpen: function () {
+        var sg = $("scSaveGoogle2"); if (sg) sg.addEventListener("click", saveGuestWithGoogle);
+        $("scModalBody").querySelector("[data-stay]").addEventListener("click", closeModal);
+        $("scLogoutNow").addEventListener("click", function () { if (auth) auth.signOut(); hideLobby(); closeModal(); });
+        $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); });
+      }
+    });
+  }
+  function saveGuestWithGoogle() {
+    if (!auth || !auth.currentUser) return;
+    var user = auth.currentUser;
+    if (!user.isAnonymous) { toast("This account is already linked to Google."); return; }
+    var snapshot = { uid: user.uid, displayName: user.displayName || (profile && profile.displayName) || "", profile: profile ? JSON.parse(JSON.stringify(profile)) : null };
+    try { localStorage.setItem("sc_guest_snapshot", JSON.stringify(snapshot)); } catch (e) {}
+    var provider = new firebase.auth.GoogleAuthProvider();
+    user.linkWithPopup(provider).then(function () {
+      toast("Saved with Google. Your progress is linked.");
+    }).catch(function (e) {
+      if (e && e.code === "auth/account-exists-with-different-credential") {
+        openProfileChoice(snapshot, provider);
+      } else {
+        toast((e && e.message) || "Could not link Google.");
+      }
+    });
+  }
+  function openProfileChoice(snapshot, provider) {
+    var body = '<p>This Google account already has a profile. Choose which profile to keep. Nothing is overwritten silently.</p>' +
+      '<div class="sc-actions"><button class="sc-btn" id="scKeepGoogle">Keep Google profile</button><button class="sc-btn secondary" id="scKeepGuest">Keep guest progress</button></div>' +
+      '<p style="color:#93a0b8;font-size:12px">Keeping Google signs you into that account; the guest profile is not merged. Keeping guest stays you signed in as a guest and does not link the Google account.</p>';
+    openModal("Choose your profile", body, {
+      onOpen: function () {
+        $("scKeepGoogle").addEventListener("click", function () {
+          closeModal();
+          auth.signInWithPopup(provider).then(function () {
+            refreshProfile();
+            toast("Google profile selected.");
+          }).catch(function (e) { toast((e && e.message) || "Could not sign in to Google."); });
+        });
+        $("scKeepGuest").addEventListener("click", function () {
+          closeModal();
+          if (auth.currentUser && auth.currentUser.isAnonymous) {
+            refreshProfile();
+            toast("Guest profile kept.");
+          } else {
+            toast("You are signed in to Google. The guest profile was not linked.");
+          }
+        });
+      }
+    });
+  }
+  function checkLevelUp(p) {
+    if (!p || !p.lastLevelUpAt || p.lastLevelUpAt <= lastLevelAt) return;
+    var ups = Number(p.lastLevelUps || 0), coins = Number(p.lastLevelUpCoins || 0);
+    if (ups <= 0 && coins <= 0) return;
+    lastLevelAt = p.lastLevelUpAt;
+    openModal("Level up!", '<p style="font-size:22px">You reached <b>Level ' + esc(p.level) + '</b></p><p>+' + fmt(ups) + " level(s)<br>+" + fmt(coins) + " coins</p><div class=\"sc-actions\"><button class=\"sc-btn\" data-close>Collect</button></div>", {
+      onOpen: function () { $("scModalBody").querySelectorAll("[data-close]").forEach(function (b) { b.addEventListener("click", closeModal); }); }
+    });
+  }
+    function buildLobby() {
+    if ($("scLobby")) return;
+    var lobby = document.createElement("div");
+    lobby.id = "scLobby";
+    lobby.setAttribute("aria-label", "State Conquest lobby");
+    lobby.innerHTML =
+      '<div class="sc-wrap">' +
+        '<div class="sc-top">' +
+          '<div class="sc-brand">' +
+            '<svg class="crest" viewBox="0 0 200 220" aria-hidden="true"><rect x="44" y="14" width="10" height="196" rx="5" fill="#e8eefc"/><circle cx="49" cy="14" r="12" fill="#ffd44d"/><path d="M54 24Q95 6 130 26T188 24V110Q160 124 130 108T54 114Z" fill="#e8402a" stroke="#fff" stroke-width="4"/><path d="M118 42l8 18 20 2-15 13 5 20-18-11-18 11 5-20-15-13 20-2z" fill="#ffd44d"/></svg>' +
+            '<div><h1>State Conquest</h1><p>Commander lobby</p></div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex:0 0 auto">' +
+            '<button id="scMenuBtn" class="sc-btn secondary" style="min-height:48px;width:48px;padding:0;font-size:20px" title="Settings">⚙</button>' +
+            '<div class="sc-coin-pill"><span class="coin"></span><span id="scCoins">0</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="sc-main">' +
+          '<div class="sc-left">' +
+            '<div class="sc-commander">' +
+              '<svg class="crest" viewBox="0 0 200 220" aria-hidden="true"><rect x="44" y="14" width="10" height="196" rx="5" fill="#e8eefc"/><circle cx="49" cy="14" r="12" fill="#ffd44d"/><path d="M54 24Q95 6 130 26T188 24V110Q160 124 130 108T54 114Z" fill="#e8402a" stroke="#fff" stroke-width="4"/><path d="M118 42l8 18 20 2-15 13 5 20-18-11-18 11 5-20-15-13 20-2z" fill="#ffd44d"/></svg>' +
+              '<div class="who"><h2>Commander</h2><p id="scName">Player</p>' +
+                '<div class="sc-level" id="scLevel" style="font-size:13px;color:#93a0b8;margin-top:2px">Level 1</div>' +
+                '<div class="sc-xp"><i id="scXpFill" style="width:0%"></i></div>' +
+                '<div class="sc-xp-label" id="scXpLabel">0 XP / 100 to level 2</div>' +
+              '</div>' +
+            '</div>' +
+            '<button class="sc-action sc-daily" data-action="daily">Daily reward<small id="scDailyText">Claim 50 coins</small></button>' +
+            '<button class="sc-action sc-missions" data-action="missions">Missions<small id="scMissionsText">0/3 claimed</small></button>' +
+            '<button class="sc-action sc-shop" data-action="shop">Shop<small>Cosmetics only</small></button>' +
+            '<button class="sc-action sc-leaderboard" data-action="leaderboard">Leaderboard<small id="scHistoryCount">0 matches</small></button>' +
+          '</div>' +
+          '<div class="sc-right">' +
+            '<div class="sc-league"><h3 id="scLeagueTitle">Gold League</h3><p id="scTrophies">0 trophies</p><div class="sc-progress"><i id="scProgressBar" style="width:0%"></i></div><small id="scToNext">0 to Platinum</small></div>' +
+            '<button class="sc-action sc-solo" data-action="solo">Play solo<small>vs bots</small></button>' +
+            '<button class="sc-action sc-custom" data-action="custom">Custom match<small>Private lobby</small></button>' +
+            '<button class="sc-action sc-battle" data-action="battle">BATTLE!<small>Quick match</small></button>' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:10px;margin-top:14px">' +
+          '<button class="sc-change" style="flex:1 1 auto" data-action="display">Change my display</button>' +
+          '<button class="sc-change" style="flex:0 0 auto" data-action="history">📜 History</button>' +
+        '</div>' +
+        '<div class="sc-status" id="scStatus"></div>' +
+      '</div>' +
+      '<div id="scModal" class="sc-modal" hidden>' +
+        '<div class="sc-modal-card" role="dialog" aria-modal="true">' +
+          '<div class="sc-modal-head"><h2 id="scModalTitle"></h2><button class="sc-x" id="scModalClose" aria-label="Close">×</button></div>' +
+          '<div id="scModalBody"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div id="scToast" class="sc-toast" role="status" aria-live="polite"></div>' +
+      '<div id="scBoot" class="sc-loading-overlay" hidden>' +
+        '<div class="sc-loading-card">' +
+          '<svg class="crest" viewBox="0 0 200 220" aria-hidden="true"><rect x="44" y="14" width="10" height="196" rx="5" fill="#e8eefc"/><circle cx="49" cy="14" r="12" fill="#ffd44d"/><path d="M54 24Q95 6 130 26T188 24V110Q160 124 130 108T54 114Z" fill="#e8402a" stroke="#fff" stroke-width="4"/><path d="M118 42l8 18 20 2-15 13 5 20-18-11-18 11 5-20-15-13 20-2z" fill="#ffd44d"/></svg>' +
+          '<h2 id="scBootTitle">State Conquest</h2>' +
+          '<p id="scBootText">Loading the map...</p>' +
+          '<div class="sc-bar"><i id="scBootBar"></i></div>' +
+          '<div class="sc-percent" id="scBootPercent">0%</div>' +
+          '<div class="sc-tip" id="scBootTip">Tip: protect your capital.</div>' +
+        '</div>' +
+      '</div>' +
+      '<div id="scMatchLoading" class="sc-match-loading" hidden>' +
+        '<div class="sc-loading-card">' +
+          '<svg class="crest" viewBox="0 0 200 220" aria-hidden="true"><rect x="44" y="14" width="10" height="196" rx="5" fill="#e8eefc"/><circle cx="49" cy="14" r="12" fill="#ffd44d"/><path d="M54 24Q95 6 130 26T188 24V110Q160 124 130 108T54 114Z" fill="#e8402a" stroke="#fff" stroke-width="4"/><path d="M118 42l8 18 20 2-15 13 5 20-18-11-18 11 5-20-15-13 20-2z" fill="#ffd44d"/></svg>' +
+          '<h2 id="scMatchTitle">Starting your match...</h2>' +
+          '<p id="scMatchText">The server is preparing the map.</p>' +
+          '<div class="sc-bar"><i id="scMatchBar" style="width:20%"></i></div>' +
+          '<div class="sc-percent" id="scMatchPercent">20%</div>' +
+          '<div class="sc-tip" id="scMatchTip">Tip: take empty states first.</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(lobby);
+    $("scMenuBtn").addEventListener("click", openSettings);
+    $("scModalClose").addEventListener("click", closeModal);
+    $("scModal").addEventListener("click", function (e) { if (e.target === $("scModal")) closeModal(); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeModal(); });
+    lobby.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-action]");
+      if (!btn) return;
+      var action = btn.getAttribute("data-action");
+      if (action === "daily") openDaily();
+      else if (action === "missions") openMissions();
+      else if (action === "shop") openShop();
+      else if (action === "leaderboard") openLeaderboard();
+      else if (action === "display") openDisplay();
+      else if (action === "history") openHistory();
+      else if (action === "solo") showSetupFromMenu("solo");
+      else if (action === "custom") showSetupFromMenu("custom");
+      else if (action === "battle") showSetupFromMenu("quick");
+    });
+  }
+
+  function showBoot(on) {
+    var b = $("scBoot");
+    if (!b) return;
+    b.hidden = !on;
+    b.style.display = on ? "flex" : "none";
+  }
+  function setBoot(percent, text, tip) {
+    var bar = $("scBootBar"), pct = $("scBootPercent"), txt = $("scBootText"), t = $("scBootTip");
+    if (bar) bar.style.width = Math.max(0, Math.min(100, percent)) + "%";
+    if (pct) pct.textContent = Math.max(0, Math.min(100, Math.round(percent))) + "%";
+    if (txt && text) txt.textContent = text;
+    if (t && tip) t.textContent = tip;
+  }
+  function showBootFailed() {
+    if (bootTimer) { clearInterval(bootTimer); bootTimer = null; }
+    setBoot(100, "Could not connect. Check your internet. Try again. Your progress is safe.", "Tip: check your connection, then tap Try again.");
+    var title = $("scBootTitle"); if (title) title.textContent = "Could not connect";
+    var card = $("scBoot") && $("scBoot").querySelector(".sc-loading-card");
+    if (card && !card.querySelector("#scBootRetry")) {
+      var b = document.createElement("button");
+      b.id = "scBootRetry"; b.className = "sc-btn"; b.style.cssText = "width:100%;margin-top:14px"; b.textContent = "Try again";
+      b.addEventListener("click", function () { bootDone = false; startBoot(); });
+      card.appendChild(b);
+    }
+    showBoot(true);
+  }
+  function startBoot() {
+    if (bootDone) return;
+    bootDone = true;
+    bootGen++;
+    var gen = bootGen;
+    if (bootTimer) { clearInterval(bootTimer); bootTimer = null; }
+    showBoot(true);
+    setBoot(8, "Connecting to State Conquest...", TIPS[0]);
+    var start = Date.now();
+    bootTimer = setInterval(function () {
+      if (gen !== bootGen) return;
+      var elapsed = Date.now() - start;
+      if (elapsed < 8000) {
+        setBoot(8 + Math.min(27, (elapsed / 8000) * 27), "Loading the map...", TIPS[Math.floor(elapsed / 1200) % TIPS.length]);
+      } else if (elapsed < 90000) {
+        setBoot(35, "Waking up the server. This can take a minute. Please keep the game open.", TIPS[Math.floor(elapsed / 4000) % TIPS.length]);
+      } else {
+        clearInterval(bootTimer); bootTimer = null;
+        showBootFailed();
+      }
+    }, 1000);
+    fetch(API_BASE + "/health", { cache: "no-store", headers: { Accept: "application/json" } })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (j) {
+        if (gen !== bootGen) return;
+        if (!j.ok) throw new Error("Server not ready");
+        if (bootTimer) { clearInterval(bootTimer); bootTimer = null; }
+        setBoot(75, "Loading your profile...", TIPS[2]);
+        if (auth && auth.currentUser) {
+          return Promise.race([
+            refreshProfile(),
+            new Promise(function (res) { setTimeout(res, 10000); })
+          ]).then(function () {
+            if (gen !== bootGen) return;
+            var rb = $("scBootRetry"); if (rb) rb.remove();
+            setBoot(100, "Ready", TIPS[0]);
+            setTimeout(function () { showBoot(false); }, 350);
+          });
+        }
+        if (gen !== bootGen) return;
+        var rb2 = $("scBootRetry"); if (rb2) rb2.remove();
+        setBoot(100, "Ready", TIPS[0]);
+        setTimeout(function () { showBoot(false); }, 350);
+      })
+      .catch(function () {
+        if (gen !== bootGen) return;
+        if (Date.now() - start >= 90000) showBootFailed();
+        else setBoot(35, "Waking up the server. This can take a minute. Please keep the game open.", TIPS[1]);
+      });
+  }
+  function showMatchLoading(title, text, tip) {
+    var m = $("scMatchLoading");
+    if (!m) return;
+    $("scMatchTitle").textContent = title || "Starting your match...";
+    $("scMatchText").textContent = text || "The server is preparing the map.";
+    $("scMatchTip").textContent = tip || TIPS[1];
+    $("scMatchBar").style.width = "20%";
+    $("scMatchPercent").textContent = "20%";
+    m.hidden = false;
+    m.style.display = "flex";
+    clearInterval(matchLoadingTimer);
+    matchLoadingTimer = setInterval(function () {
+      var p = Number($("scMatchBar").style.width) || 20;
+      if (p < 80) $("scMatchBar").style.width = Math.min(80, p + 8) + "%";
+      if ($("scMatchPercent")) $("scMatchPercent").textContent = Math.min(80, Math.round(Number($("scMatchBar").style.width))) + "%";
+    }, 1200);
+  }
+  function hideMatchLoading() {
+    clearInterval(matchLoadingTimer);
+    var m = $("scMatchLoading");
+    if (m) { m.hidden = true; m.style.display = "none"; }
+  }
+  function initNewUi() {
+    buildLobby();
+    var boot = $("scBoot");
+    if (boot) { boot.remove(); document.body.appendChild(boot); }
+    var ml = $("scMatchLoading");
+    if (ml) { ml.remove(); document.body.appendChild(ml); }
+    if ($("historyScreen")) $("historyScreen").style.display = "none";
+    if ($("signOutBtn")) $("signOutBtn").onclick = openLogout;
+    if ($("historyBtn")) $("historyBtn").onclick = function (e) { e.preventDefault(); openHistory(); };
+    if ($("guestBtn")) {
+      $("guestBtn").addEventListener("click", function () {
+        if (busy) return;
+        if (!auth) { $("authError").textContent = "Sign-in is not available. Check your internet and reload."; return; }
+        busy = true;
+        $("authError").textContent = "";
+        var btn = $("guestBtn"); btn.disabled = true; btn.textContent = "Connecting guest...";
+        pendingName = "Guest" + Math.floor(1000 + Math.random() * 9000);
+        auth.signInAnonymously().then(function () {
+          busy = false; btn.disabled = false; btn.textContent = "Play as guest";
+          showLobby();
+        }).catch(function (e) {
+          busy = false; btn.disabled = false; btn.textContent = "Play as guest";
+          $("authError").textContent = (e && e.code === "auth/network-request-failed") ? "No internet connection." : ((e && e.message) || "Could not start a guest.");
+        });
+      });
+    }
+    if (auth) {
+      auth.onAuthStateChanged(function (user) {
+        if (user) {
+          if (!profile || profile.uid !== user.uid) { profile = null; profileReady = false; }
+          showLobby();
+        } else {
+          hideLobby();
+          if ($("authScreen")) $("authScreen").style.display = "flex";
+        }
+      });
+    } else {
+      hideLobby();
+      if ($("authScreen")) $("authScreen").style.display = "flex";
+      $("authError").textContent = "Sign-in could not load. Check your internet and reload.";
+    }
+    if (auth && auth.currentUser) {
+      // If Firebase restored a session before this script ran, go straight to lobby.
+      setTimeout(function () { if (auth.currentUser) showLobby(); }, 120);
+    }
+    startBoot();
+    if (socket) {
+      socket.on("matchFound", hideMatchLoading);
+      socket.on("setupError", function () { hideMatchLoading(); });
+      socket.on("queueError", function () { hideMatchLoading(); });
+      socket.on("queueLeft", hideMatchLoading);
+    }
+    var startBtn = $("setupStartBtn");
+    if (startBtn && startBtn.onclick) {
+      var oldStart = startBtn.onclick;
+      startBtn.onclick = function () { showMatchLoading("Starting your match...", "The server is preparing the map.", TIPS[1]); if (oldStart) oldStart(); };
+    }
+  }
+  initNewUi();
+})();
+</script>
 </body>
 </html>
