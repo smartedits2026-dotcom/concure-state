@@ -12,22 +12,20 @@ is deployed and reports **v10**:
 The website (`index.html`) was not modified by the native work; the native web bundle is built
 from it. Server changes are live on Render automatically from GitHub.
 
-## Quick start (test first, then Google/FCM)
+## Quick start
 
-1. Install `mobile/dist\StateConquest-release-v1.apk` on a device (allow "install unknown apps"
-   for the browser/file manager). Email login and the local features work. Use the release APK,
-   not the debug APK (different signing certificate).
-2. To enable Google sign-in and FCM: add `google-services.json` at
-   `mobile/android/app/google-services.json`, set the Web OAuth client id in
+1. Install `mobile/dist\StateConquest-release-v2.apk` over any v1/debug install (same package and
+   upload key, versionCode 2) — no uninstall, data preserved. v2 includes the Firebase Android
+   config and Web OAuth client, so Google sign-in is configured. Email login also works.
+2. If you change Firebase config or need a new build: place a fresh `google-services.json` at
+   `mobile/android/app/google-services.json`, ensure the Web client id in
    `mobile/capacitor.config.json`, bump `versionCode` in `mobile/android/app/build.gradle`, then
-   rebuild (`npm run sync:android` + `gradlew.bat assembleRelease`/`bundleRelease`) and install
-   over the top. See §2 for the exact Firebase/Google Cloud settings and SHA-1/SHA-256 values.
-   Without these, the Google button shows a "not configured" message and the server cannot send
-   FCM; the app still runs fully.
+   rebuild (`npm run build:web` + `npx cap sync android` + `gradlew.bat assembleRelease`/
+   `bundleRelease`) and install over the top. See §2 for console/SHA-1 details.
 3. For server-sent live pushes, set `FIREBASE_SERVICE_ACCOUNT` on Render (§2). Local comeback
    reminders work without it.
 
-Then run the §7 real-device checklist.
+Then run the §7 real-device checklist (especially Google sign-in on v2).
 
 ---
 
@@ -61,12 +59,15 @@ Then run the §7 real-device checklist.
 - `MOBILE_SETUP.md` (this file), `SETUP_GUIDE.md` (deployment/history/rules, updated for the
   current client-side history setup).
 
-### Current limitation on Google/FCM in the repo
+### Google/FCM configuration state
 
-`mobile/capacitor.config.json` contains a placeholder Web OAuth client id
-(`REPLACE_WITH_WEB_OAUTH_CLIENT_ID...`) and the repo has no `google-services.json` (gitignored).
-Until you set them (§2), email login works; the Google button shows a clear "not configured"
-message, and FCM cannot send. The app still runs fully.
+`mobile/capacitor.config.json` now contains the Web OAuth client ID from the provided
+`google-services.json` (client_type 3), and the v2 build in `mobile/dist/` was built with that
+JSON for package `com.stateconquest.app`; its certificate hash matches the release upload key
+(SHA-1 `95:81:43:DA:84:87:A0:94:01:0E:89:3B:39:A1:6B:AC:0B:05:E6:E3`). The repo does not
+commit `google-services.json` (gitignored); for a rebuild after changing config, place a fresh
+JSON there and bump versionCode. Email login always works. Server-sent FCM still needs
+`FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
 
 ---
 
@@ -85,6 +86,9 @@ message, and FCM cannot send. The app still runs fully.
    `com.stateconquest.app`. Download `google-services.json` and place it at
    `mobile/android/app/google-services.json`. Do **not** commit it (it is gitignored).
    This is required for FCM and for Google Sign-In/Google Play services on Android.
+   The `google-services.json` supplied for v2 is for this package and its certificate hash
+   matches the release upload key, so v2 is already configured; no new app registration is
+   needed for v2.
 2. **Authentication → Sign-in method**: enable **Email/Password** and **Google**.
    For Google, the Android app's SHA-1/SHA-256 must be registered (see Google Cloud below)
    and the Web OAuth client configured; Firebase Auth will use the Web client for the ID token.
@@ -293,6 +297,12 @@ message, and FCM cannot send. The app still runs fully.
   project upload key (cert SHA-256 `05:74:4E:56:…:15:88:50`). Use this for installation and
   in-place updates.
 - `mobile/dist\StateConquest-release-v1.aab` — 9,395,462 bytes, same upload key; for Play.
+- `mobile/dist\StateConquest-release-v2.apk` — 8,526,079 bytes, versionCode 2, versionName
+  1.0.1, signed with the upload key; built with the provided `google-services.json`, so Google
+  sign-in is configured. Install over v1 (same key) with no uninstall.
+- `mobile/dist\StateConquest-release-v2.aab` — 9,395,908 bytes, same key/config; for Play.
+- v2 hashes: APK `CAF381E258D8CCFEC89A046CCC264F54E24FE629F7ECD1BED8D6D92FACA499A8`,
+  AAB `BB1DDFB4216D6C170358638D61F2EB61875D7CBB939BAA89C2F95D59492F14C6`.
 - Hashes and install steps: `mobile/dist/README.txt`.
 - The release upload key is generated and stored at `mobile/android/app/release.keystore`, with
   credentials in `mobile/android/keystore.properties` (both gitignored). Back them up offline;
@@ -302,8 +312,9 @@ message, and FCM cannot send. The app still runs fully.
 
 ### Not verified (cannot be in this environment)
 - **No physical Android/iOS device run**: the APK/AAB are built and signature-verified, but
-  not installed on hardware. No real Google sign-in sheet, FCM delivery, notification
-  permission/reminders, back gesture, safe-area, performance or over-the-top update test.
+  not installed on hardware. The v2 build includes the Google/Firebase config, but the real
+  Google sign-in sheet, FCM delivery, notification permission/reminders, back gesture,
+  safe-area, performance or over-the-top update test still need a device.
 - **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
   to produce a build. Its steps mirror the manual CLI steps. This token cannot push
   `.github/workflows/`; add the YAML via the web UI or use a token with the `workflow` scope.

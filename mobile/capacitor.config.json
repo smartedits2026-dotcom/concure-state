@@ -25,7 +25,7 @@
       "iconColor": "#d4a94a"
     },
     "GoogleSignIn": {
-      "serverClientId": "REPLACE_WITH_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com",
+      "serverClientId": "502275475438-67gmun24iti65i8cdukhorr5gjho5uqk.apps.googleusercontent.com",
       "scope": "email profile"
     }
   }
