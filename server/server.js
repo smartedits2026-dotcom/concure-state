@@ -90,7 +90,15 @@ const TRADE_TTL_MS = 25000;
 // eliminated. Long enough for a phone to come back from background or a brief
 // network blip, short enough to keep the match moving. Rejoining within this
 // window cancels the timer and restores the player.
-const DISCONNECT_GRACE_MS = 20000;
+const DISCONNECT_GRACE_MS = Number(process.env.DISCONNECT_GRACE_MS) > 0 ? Number(process.env.DISCONNECT_GRACE_MS) : 120000;   // 2 minutes by default; env override exists for local tests
+
+// Resolve which seat a socket is playing as. Normally this is the socket id,
+// but after a cold reconnect (new socket, same player) the server binds the
+// new socket to the original seat id so all rules, timers and personal events
+// keep addressing the same player.
+function pidOf(socket) {
+  return (socket.data && socket.data.playerId) || socket.id;
+}
 
 // Drop every pending disconnect-elimination timer so a finished game can't
 // resurrect/eliminate a player after it ended (and no timers leak).
@@ -98,6 +106,34 @@ function clearDisconnectTimers(game) {
   if (!game || !game.disconnectTimers) return;
   for (const id in game.disconnectTimers) clearTimeout(game.disconnectTimers[id]);
   game.disconnectTimers = {};
+}
+
+// Keep a finished room (and its result) for 2 minutes so a player who was
+// offline can come back and see the outcome instead of "match lost".
+const finishedRooms = {};
+function archiveRoom(roomId) {
+  const g = rooms[roomId];
+  if (g) {
+    if (g.endPayload) finishedRooms[roomId] = g.endPayload;
+    g.phase = "over";
+    if (g.interval) { clearInterval(g.interval); g.interval = null; }
+    if (g.rulesTimer) { clearTimeout(g.rulesTimer); g.rulesTimer = null; }
+    clearDisconnectTimers(g);
+  }
+  setTimeout(() => { delete rooms[roomId]; delete finishedRooms[roomId]; }, 120000);
+}
+// Single exit for every end-of-match path: freeze the game, emit the result
+// once, and keep the payload for late resumes. Returns false if already over.
+function endGameAndArchive(game, payload) {
+  if (!game || game.phase === "over") return false;
+  game.phase = "over";
+  game.endPayload = payload;
+  if (game.interval) { clearInterval(game.interval); game.interval = null; }
+  if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
+  clearDisconnectTimers(game);
+  io.to(game.roomId).emit("gameOver", payload);
+  archiveRoom(game.roomId);
+  return true;
 }
 
 // ---- Troop travel time ----
@@ -523,7 +559,7 @@ function createGame(roomId, humanSockets, settings, botCount) {
   humanSockets.forEach((s, i) => {
     humanIds.push(s.id);
     const uid = s.data && typeof s.data.uid === "string" ? s.data.uid : (typeof s.uid === "string" ? s.uid : null);
-    players[s.id] = { id: s.id, name: cleanName(s.displayName || `Player ${i + 1}`), isBot: false, alive: true, uid };
+    players[s.id] = { id: s.id, name: cleanName(s.displayName || `Player ${i + 1}`), isBot: false, alive: true, uid, sid: s.id };
   });
   botCount = Math.max(0, Math.min(MAX_PLAYERS - humanIds.length, Math.floor(Number(botCount) || 0)));
   const botIds = [];
@@ -731,6 +767,7 @@ function buildGameOverPayload(game, result, end, reasonOverride) {
     };
   }
   return {
+    roomId: game.roomId,
     winners: winnerIds,
     names: winners.map((p) => p.name),
     teamMode: game.mode === "teams",
@@ -1726,16 +1763,15 @@ function finishPlannedGame(game, end, result) {
   if (game.interval) { clearInterval(game.interval); game.interval = null; }
   if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
   clearDisconnectTimers(game);
-  game.phase = "over";
   if (game.planned) { game.planned.roundEndsAt = null; game.planned.locked = new Set(); }
   const winners = end.sideKey ? Object.values(game.players).filter((p) => sideKeyOf(game, p.id) === end.sideKey) : [];
   const winnerIds = winners.map((p) => p.id);
   const isDraw = end.reason === "draw" || !end.sideKey;
   emitRoundResolved(game, result.round, result);
   emitGameState(game);
-  io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, end));
-  recordGameResults(game, { winners: winnerIds, draw: isDraw, reason: end.reason }).catch(() => {});
-  delete rooms[game.roomId];
+  if (endGameAndArchive(game, buildGameOverPayload(game, result, end))) {
+    recordGameResults(game, { winners: winnerIds, draw: isDraw, reason: end.reason }).catch(() => {});
+  }
 }
 
 function resolvePlannedRound(game) {
@@ -1879,6 +1915,7 @@ function resolvePlannedRound(game) {
       p.peace.pacts = p.peace.pacts.filter((pt) => pt.id !== br.pactId);
       p.peace.penalties[br.breaker] = resolvedRound + 2;   // last penalised round, inclusive
       pactEvents.push({ t: "broken", breaker: br.breaker, victim: br.victim, by: br.by, state: br.state, round: resolvedRound, penaltyRound: resolvedRound + 1, penaltyUntil: resolvedRound + 2, penaltyRounds: 2 });
+      pushToSides(game, [br.breaker, br.victim], "Peace pact broken", "A peace pact was broken - open State Conquest.", { type: "pactBroken", roomId: game.roomId });
     }
   }
 
@@ -2388,11 +2425,9 @@ function startGameLoop(game) {
 
       if (result) {
         const winnerIds = result.winners.map((p) => p.id);
-        io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
-        recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
-        clearInterval(game.interval);
-        clearDisconnectTimers(game);
-        delete rooms[game.roomId];
+        if (endGameAndArchive(game, buildGameOverPayload(game, result, null, "conquest"))) {
+          recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+        }
       }
     } catch (err) {
       logServerError({ roomId: game && game.roomId, gameMode: game && game.gameMode }, err);
@@ -2402,7 +2437,7 @@ function startGameLoop(game) {
       if (game) {
         game.phase = "over";
         try { io.to(game.roomId).emit("gameError", { message: "This match hit an internal error and was aborted. Return to the menu to start a new one." }); } catch (_) {}
-        try { delete rooms[game.roomId]; } catch (_) {}
+        try { archiveRoom(game.roomId); } catch (_) {}
       }
     }
   }, TICK_MS);
@@ -2430,6 +2465,9 @@ function beginGame(game) {
   if (game.rulesTimer) { clearTimeout(game.rulesTimer); game.rulesTimer = null; }
   game.startedAt = Date.now();   // Rapid's 1:30 opening protection starts when play starts
   io.to(game.roomId).emit("rulesBegin", { startedAt: game.startedAt });
+  Object.values(game.players).forEach((p) => {
+    if (!p.isBot && p.uid) sendPushToUid(p.uid, "Match ready", "Your match is ready - good luck!", { type: "start", roomId: game.roomId });
+  });
   if (game.gameMode === "rapid") startGameLoop(game);
   else if (game.planned) startPlannedGame(game);
 }
@@ -2444,15 +2482,16 @@ function checkRulesReady(game) {
 // the ready count and tell everyone still waiting.
 function dropHumanFromRules(game, socket) {
   if (!game || game.phase !== "rules") return false;
-  game.rulesReady.delete(socket.id);
-  if (Array.isArray(game.humanSockets)) game.humanSockets = game.humanSockets.filter((s) => s !== socket && s.id !== socket.id);
+  const pid = pidOf(socket);
+  game.rulesReady.delete(pid);
+  if (Array.isArray(game.humanSockets)) game.humanSockets = game.humanSockets.filter((s) => s !== socket && s.id !== pid);
   emitRulesProgress(game);
   checkRulesReady(game);
   return true;
 }
 
 function launchGame(roomId, humanSockets, settings, botCount) {
-  humanSockets.forEach((s) => s.join(roomId));
+  humanSockets.forEach((s) => { s.data.playerId = s.id; s.join(roomId); });
   const game = createGame(roomId, humanSockets, settings, botCount);
   const flow = humanSockets.length > 0 && humanSockets.every((s) => s.supportsRules);
   game.humanSockets = humanSockets.slice();   // fallback for per-viewer fog state when fetchSockets is unavailable
@@ -2638,6 +2677,35 @@ function recordDepartureLoss(game, pid) {
   recordGameResults(game, { only: [pid], winners: [], draw: false, reason: "left" }).catch(() => {});
 }
 
+// ---- Push notifications (FCM on Android, APNs on iOS) ----
+// The client registers its device token once it is signed in; the server stores
+// it under users/{uid}/pushToken and sends generic, non-secret alerts. Without
+// FIREBASE_SERVICE_ACCOUNT on the host this is a silent no-op (the game runs).
+async function sendPushToUid(uid, title, body, data) {
+  const admin = firebaseState.admin, db = firebaseState.db;
+  if (!admin || !db || !uid) return false;
+  try {
+    const snap = await db.ref("users/" + uid + "/pushToken").get();
+    const token = snap && snap.val();
+    if (!token) return false;
+    await admin.messaging().send({ token, notification: { title, body }, data: data || {} });
+    return true;
+  } catch (e) {
+    console.error("push failed for", uid, e && e.message);
+    return false;
+  }
+}
+function pushToPlayer(game, pid, title, body, data) {
+  const p = game && game.players && game.players[pid];
+  if (!p || p.isBot || !p.uid) return Promise.resolve(false);
+  return sendPushToUid(p.uid, title, body, data);
+}
+function pushToSides(game, sides, title, body, data) {
+  const want = [...new Set(sides)];
+  const pids = Object.values(game.players).filter((p) => !p.isBot && p.uid && want.includes(sideKeyOf(game, p.id))).map((p) => p.id);
+  return Promise.all(pids.map((pid) => sendPushToUid(game.players[pid].uid, title, body, data)));
+}
+
 io.on("connection", (socket) => {
   // ---- Firebase identity: the client sends its ID token on login / reconnect.
   // Only a verified token gives the socket a uid, and only that uid can have
@@ -2676,6 +2744,27 @@ io.on("connection", (socket) => {
     const pending = s.__authPending;
     if (pending) { try { await pending; } catch (e) {} }
   }
+
+  // ---- Device push tokens (FCM/APNs) ----
+  // The native app calls these after it obtains a token; the server stores the
+  // token against the signed-in uid and uses it for live match alerts.
+  socket.on("registerPush", safeHandler(socket, async (payload) => {
+    await waitForSocketAuth(socket);
+    const token = payload && typeof payload.token === "string" ? payload.token : null;
+    if (!socket.uid || !token || token.length > 500) return;
+    if (firebaseState.db) {
+      try { await firebaseState.db.ref("users/" + socket.uid + "/pushToken").set(token); }
+      catch (e) { console.error("registerPush failed:", e && e.message); }
+    }
+  }));
+
+  socket.on("unregisterPush", safeHandler(socket, async () => {
+    await waitForSocketAuth(socket);
+    if (socket.uid && firebaseState.db) {
+      try { await firebaseState.db.ref("users/" + socket.uid + "/pushToken").set(null); }
+      catch (e) { console.error("unregisterPush failed:", e && e.message); }
+    }
+  }));
 
   // ---- Solo vs bots and Quick Match ----
   socket.on("findMatch", async (payload) => {
@@ -2759,10 +2848,15 @@ io.on("connection", (socket) => {
   socket.on("rulesReady", (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
-    if (!game || game.phase !== "rules" || !game.players[socket.id] || game.players[socket.id].isBot) return;
-    game.rulesReady.add(socket.id);
+    if (!game || game.phase !== "rules" || !game.players[pidOf(socket)] || game.players[pidOf(socket)].isBot) return;
+    game.rulesReady.add(pidOf(socket));
     emitRulesProgress(game);     // everyone sees "x/y ready"
     checkRulesReady(game);       // starts only when every connected human is ready
+    // Live nudge to the other players while the match is still waiting.
+    if (game.phase === "rules" && connectedHumans(game).some((s) => !game.rulesReady.has(pidOf(socket)))) {
+      const sides = [...new Set(Object.values(game.players).filter((p) => !p.isBot && p.uid && p.id !== pidOf(socket)).map((p) => sideKeyOf(game, p.id)))];
+      pushToSides(game, sides, "A player is ready", "Someone pressed Ready - open State Conquest.", { type: "ready", roomId: game.roomId });
+    }
   });
 
   // ---- Custom match: create a private lobby with a shareable code ----
@@ -2891,11 +2985,9 @@ io.on("connection", (socket) => {
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
       const winnerIds = result.winners.map((p) => p.id);
-      io.to(roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
-      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
-      clearInterval(game.interval);
-      if (game.rulesTimer) clearTimeout(game.rulesTimer);
-      delete rooms[roomId];
+      if (endGameAndArchive(game, buildGameOverPayload(game, result, null, "conquest"))) {
+        recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+      }
     }
   }
 
@@ -2903,26 +2995,28 @@ io.on("connection", (socket) => {
   socket.on("surrender", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
-    if (!game || game.phase !== "play" || !game.players[socket.id]) return;
-    afterPlayerSurrender(game, roomId, socket.id);
+    if (!game || game.phase !== "play" || !game.players[pidOf(socket)]) return;
+    afterPlayerSurrender(game, roomId, pidOf(socket));
   }));
 
   // ---- Player voluntarily leaves an in-progress game (stays connected) ----
   socket.on("leaveGame", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
-    if (!game || !game.players[socket.id]) return;
+    if (!game) return;
+    if (game.phase !== "play") { socket.leave(roomId); return; }   // already finished: just drop the seat
+    if (!game.players[pidOf(socket)]) return;
 
     // release their territories to neutral, same treatment as a disconnect,
     // but the game keeps running for everyone else
-    releasePlayerFromBoard(game, socket.id);
+    releasePlayerFromBoard(game, pidOf(socket));
     socket.leave(roomId);
 
     if (game.phase === "rules") {
       dropHumanFromRules(game, socket);   // no longer counted; the rest may now start
       return;
     }
-    recordDepartureLoss(game, socket.id);
+    recordDepartureLoss(game, pidOf(socket));
 
     if (game.planned) {
       const ended = plannedAfterDeparture(game);
@@ -2934,11 +3028,9 @@ io.on("connection", (socket) => {
     io.to(roomId).emit("gameState", serializeState(game));
     if (result) {
       const winnerIds = result.winners.map((p) => p.id);
-      io.to(roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
-      recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
-      clearInterval(game.interval);
-      if (game.rulesTimer) clearTimeout(game.rulesTimer);
-      delete rooms[roomId];
+      if (endGameAndArchive(game, buildGameOverPayload(game, result, null, "conquest"))) {
+        recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
+      }
     }
   }));
 
@@ -2947,9 +3039,9 @@ io.on("connection", (socket) => {
     const { roomId, from, to, amount } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || game.phase !== "play") return;
-    const me = game.players[socket.id];
+    const me = game.players[pidOf(socket)];
     if (!me || !me.alive) return;
-    if (game.owners[from] !== socket.id) return;
+    if (game.owners[from] !== pidOf(socket)) return;
     if (isPlannedMode(game.gameMode)) return;   // planned modes only move troops through round orders
     resolveAttack(game, from, to, amount);
   }));
@@ -2963,13 +3055,13 @@ io.on("connection", (socket) => {
     const game = rooms[roomId];
     const p = game && game.planned;
     if (!game || !p || game.phase !== "play" || p.resolving) return;
-    const me = game.players[socket.id];
+    const me = game.players[pidOf(socket)];
     if (!me || !me.alive) { socket.emit("ordersRejected", { message: "You are eliminated and cannot give orders." }); return; }
-    const v = validatePlannedOrders(game, socket.id, orders || []);
+    const v = validatePlannedOrders(game, pidOf(socket), orders || []);
     if (!v.ok) { socket.emit("ordersRejected", { message: v.message }); return; }
-    p.orders[socket.id] = v.orders;
-    if (lock) p.locked.add(socket.id);
-    socket.emit("ordersAccepted", { orders: v.orders, locked: p.locked.has(socket.id), round: p.round });
+    p.orders[pidOf(socket)] = v.orders;
+    if (lock) p.locked.add(pidOf(socket));
+    socket.emit("ordersAccepted", { orders: v.orders, locked: p.locked.has(pidOf(socket)), round: p.round });
     io.to(roomId).emit("ordersStatus", {
       round: p.round,
       locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
@@ -2984,12 +3076,12 @@ io.on("connection", (socket) => {
     const game = rooms[roomId];
     const p = game && game.planned;
     if (!game || !p || game.phase !== "play" || p.resolving) return;
-    const me = game.players[socket.id];
+    const me = game.players[pidOf(socket)];
     if (!me || !me.alive) return;
-    const v = validatePlannedOrders(game, socket.id, p.orders[socket.id] || []);
-    p.orders[socket.id] = v.ok ? v.orders : [];
-    p.locked.add(socket.id);
-    socket.emit("ordersAccepted", { orders: p.orders[socket.id], locked: true, round: p.round });
+    const v = validatePlannedOrders(game, pidOf(socket), p.orders[pidOf(socket)] || []);
+    p.orders[pidOf(socket)] = v.ok ? v.orders : [];
+    p.locked.add(pidOf(socket));
+    socket.emit("ordersAccepted", { orders: p.orders[pidOf(socket)], locked: true, round: p.round });
     io.to(roomId).emit("ordersStatus", {
       round: p.round,
       locked: [...p.locked].filter((pid) => game.players[pid] && game.players[pid].alive),
@@ -3003,7 +3095,7 @@ io.on("connection", (socket) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("spyResult", { ok: false, message: "Spies are only available in Shadow War." }); return; }
-    const r = shadowSpy(game, socket.id, stateId);
+    const r = shadowSpy(game, pidOf(socket), stateId);
     if (!r.ok) { socket.emit("spyResult", { ok: false, message: r.message }); return; }
     socket.emit("spyResult", { ok: true, state: r.state, count: r.count, spiesLeft: r.spiesLeft });
     // the spy's side (and nobody else) learns the count through its gameState
@@ -3015,7 +3107,7 @@ io.on("connection", (socket) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "choose", message: "Capitals are only chosen in Shadow War." }); return; }
-    const r = shadowChooseCapital(game, socket.id, stateId);
+    const r = shadowChooseCapital(game, pidOf(socket), stateId);
     if (!r.ok) { socket.emit("capitalResult", { ok: false, action: "choose", message: r.message }); return; }
     socket.emit("capitalResult", { ok: true, action: "choose", state: r.state });
     // own side sees the choice; enemies get no capital information
@@ -3027,7 +3119,7 @@ io.on("connection", (socket) => {
     const { roomId, state: stateId } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("capitalResult", { ok: false, action: "move", message: "You can only move your capital during a planned round." }); return; }
-    const r = moveCapital(game, socket.id, stateId);
+    const r = moveCapital(game, pidOf(socket), stateId);
     if (!r.ok) { socket.emit("capitalResult", { ok: false, action: "move", message: r.message }); return; }
     socket.emit("capitalResult", { ok: true, action: "move", state: r.state, from: r.from });
     emitGameState(game);
@@ -3042,11 +3134,12 @@ io.on("connection", (socket) => {
     const { roomId, side } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "propose", message: "Peace pacts are only available in Diplomacy." }); return; }
-    const r = proposePact(game, socket.id, side);
+    const r = proposePact(game, pidOf(socket), side);
     if (!r.ok) { socket.emit("pactResult", { ok: false, action: "propose", message: r.message }); return; }
     const prop = r.proposal;
     socket.emit("pactResult", { ok: true, action: "propose", id: prop.id, to: prop.to, round: prop.round });
-    emitToSides(game, [prop.from, prop.to], "pactUpdate", { t: "proposed", id: prop.id, from: prop.from, to: prop.to, by: prop.by, round: prop.round, bot: !!game.players[socket.id].isBot });
+    emitToSides(game, [prop.from, prop.to], "pactUpdate", { t: "proposed", id: prop.id, from: prop.from, to: prop.to, by: prop.by, round: prop.round, bot: !!game.players[pidOf(socket)].isBot });
+    pushToSides(game, [prop.to], "Peace proposal", "You received a peace proposal - open State Conquest.", { type: "pact", roomId });
     botPactDecisions(game);        // bots answer immediately (no-op when no bot side is addressed)
     emitGameState(game);
   }));
@@ -3055,7 +3148,7 @@ io.on("connection", (socket) => {
     const { roomId, id, accept } = payload && typeof payload === "object" ? payload : {};
     const game = rooms[roomId];
     if (!game || !game.planned || game.phase !== "play") { socket.emit("pactResult", { ok: false, action: "respond", message: "Peace pacts are only available in Diplomacy." }); return; }
-    const r = respondPact(game, socket.id, id, !!accept);
+    const r = respondPact(game, pidOf(socket), id, !!accept);
     if (!r.ok) { socket.emit("pactResult", { ok: false, action: "respond", message: r.message }); return; }
     const pr = r.proposal;
     const ev = r.accepted
@@ -3155,7 +3248,7 @@ io.on("connection", (socket) => {
     const raw = payload && typeof payload === "object" ? payload : {};
     const { roomId, offerId, from, to, give, get, giveTroops, getTroops } = raw;
     const game = rooms[roomId];
-    if (!game || game.phase !== "play" || !offerId || from !== socket.id) return;
+    if (!game || game.phase !== "play" || !offerId || from !== pidOf(socket)) return;
     if (typeof offerId !== "string" || offerId.length > 100) return;
     if (!game.players[from] || !game.players[from].alive || !game.players[to] || !game.players[to].alive || from === to) return;
     if (game.rules && game.rules.noTrading) {
@@ -3198,6 +3291,9 @@ io.on("connection", (socket) => {
     }, TRADE_TTL_MS);
 
     const receiver = game.players[to];
+    if (!receiver.isBot) {
+      pushToPlayer(game, to, "Trade offer", "You received a trade offer - open State Conquest.", { type: "trade", roomId });
+    }
     if (receiver.isBot) {
       // Bots decide on the server after a short "thinking" pause; the offering
       // client no longer simulates the bot or answers on its behalf.
@@ -3220,7 +3316,7 @@ io.on("connection", (socket) => {
     const game = rooms[roomId];
     if (!game || !offerId) return;
     const offer = game.tradeOffers[offerId];
-    if (!offer || offer.from !== socket.id) return;   // only the offerer may withdraw it
+    if (!offer || offer.from !== pidOf(socket)) return;   // only the offerer may withdraw it
     dropTradeOffer(game, offer);
     emitTradeUpdate(offer, "cancelled", null);
   }));
@@ -3240,7 +3336,7 @@ io.on("connection", (socket) => {
     }
     // Only the receiving human may answer. Bots are answered by the server's
     // own timer/decision (botTradeDecision), never by another client.
-    if (socket.id !== offer.to || !game.players[offer.to] || game.players[offer.to].isBot) return;
+    if (pidOf(socket) !== offer.to || !game.players[offer.to] || game.players[offer.to].isBot) return;
     dropTradeOffer(game, offer);
     if (!accept) {
       emitTradeUpdate(offer, "declined", null);
@@ -3276,8 +3372,8 @@ io.on("connection", (socket) => {
   socket.on("chatHistory", safeHandler(socket, (payload) => {
     const roomId = payload && payload.roomId;
     const game = rooms[roomId];
-    if (!game || !game.players[socket.id]) return;
-    const messages = (game.chat || []).filter((m) => chatVisibleTo(game, m, socket.id)).slice(-CHAT_HISTORY).map(chatWire);
+    if (!game || !game.players[pidOf(socket)]) return;
+    const messages = (game.chat || []).filter((m) => chatVisibleTo(game, m, pidOf(socket))).slice(-CHAT_HISTORY).map(chatWire);
     socket.emit("chatHistory", { roomId, messages });
   }));
 
@@ -3285,7 +3381,7 @@ io.on("connection", (socket) => {
     const raw = payload && typeof payload === "object" ? payload : {};
     const roomId = raw.roomId;
     const game = rooms[roomId];
-    const me = game && game.players[socket.id];
+    const me = game && game.players[pidOf(socket)];
     if (!game || !me) return;
     let inRoom = true;
     try { if (socket.rooms && typeof socket.rooms.has === "function") inRoom = socket.rooms.has(roomId); } catch (e) { inRoom = true; }
@@ -3304,14 +3400,14 @@ io.on("connection", (socket) => {
     socket.__chatTimes = (socket.__chatTimes || []).filter((t) => now - t < 4000);
     if (socket.__chatTimes.length >= 6) { socket.emit("chatError", { message: "Slow down a little — too many messages at once." }); return; }
     const msg = {
-      id: ++game.chatNextId, from: socket.id, name: me.name, text, audience, to: null,
+      id: ++game.chatNextId, from: pidOf(socket), name: me.name, text, audience, to: null,
       ts: now, round: game.planned ? game.planned.round : null
     };
-    if (audience === "side") msg.sideKey = sideKeyOf(game, socket.id);
+    if (audience === "side") msg.sideKey = sideKeyOf(game, pidOf(socket));
     if (audience === "pm") {
       const to = typeof raw.to === "string" ? raw.to : "";
       const other = game.players[to];
-      if (!other || to === socket.id || other.isBot) { socket.emit("chatError", { message: "Pick a player to send a private message to." }); return; }
+      if (!other || to === pidOf(socket) || other.isBot) { socket.emit("chatError", { message: "Pick a player to send a private message to." }); return; }
       msg.to = to;
     }
     socket.__chatTimes.push(now);
@@ -3337,18 +3433,18 @@ io.on("connection", (socket) => {
   // On disconnect a human player is kept on the board for DISCONNECT_GRACE_MS;
   // rejoining within that window cancels the timer and restores them seamlessly.
   // Players who do NOT come back are eliminated when their timer expires.
-  const cancelDisconnectTimer = (game, socketId) => {
-    if (game.disconnectTimers && game.disconnectTimers[socketId]) {
-      clearTimeout(game.disconnectTimers[socketId]);
-      delete game.disconnectTimers[socketId];
+  const cancelDisconnectTimer = (game, seatId) => {
+    if (game.disconnectTimers && game.disconnectTimers[seatId]) {
+      clearTimeout(game.disconnectTimers[seatId]);
+      delete game.disconnectTimers[seatId];
     }
   };
-  const eliminateAfterGrace = (game, socketId) => {
-    if (game.disconnectTimers) delete game.disconnectTimers[socketId];
-    const me = game.players[socketId];
+  const eliminateAfterGrace = (game, seatId) => {
+    if (game.disconnectTimers) delete game.disconnectTimers[seatId];
+    const me = game.players[seatId];
     if (!me || !me.alive) return;
-    releasePlayerFromBoard(game, socketId);
-    recordDepartureLoss(game, socketId);
+    releasePlayerFromBoard(game, seatId);
+    recordDepartureLoss(game, seatId);
     if (game.planned) {
       const ended = plannedAfterDeparture(game);
       if (!ended) emitGameState(game);
@@ -3357,55 +3453,108 @@ io.on("connection", (socket) => {
       io.to(game.roomId).emit("gameState", serializeState(game));
       if (result) {
         const winnerIds = result.winners.map((p) => p.id);
-        io.to(game.roomId).emit("gameOver", buildGameOverPayload(game, result, null, "conquest"));
+        game.endPayload = buildGameOverPayload(game, result, null, "conquest"); io.to(game.roomId).emit("gameOver", game.endPayload);
         recordGameResults(game, { winners: winnerIds, draw: false, reason: "conquest" }).catch(() => {});
         if (game.interval) clearInterval(game.interval);
-        delete rooms[game.roomId];
+        archiveRoom(game.roomId);
       }
     }
   };
-  socket.on("resumeGame", safeHandler(socket, (payload) => {
+  socket.on("resumeGame", safeHandler(socket, async (payload) => {
+    await waitForSocketAuth(socket);
     const roomId = payload && typeof payload === "object" ? payload.roomId : null;
     const game = roomId ? rooms[roomId] : null;
-    if (!game || !game.players[socket.id]) {
-      socket.emit("gameLost", { message: "The game server was restarted and your match was lost. Return to the menu to start a new one." });
+    const fail = (msg) => socket.emit("gameLost", { message: msg });
+    if (!game) {
+      const past = finishedRooms[roomId];
+      if (past) socket.emit("gameOver", past);
+      else fail("The game server was restarted and your match was lost. Return to the menu to start a new one.");
       return;
     }
-    const me = game.players[socket.id];
-    if (!me.alive || !Object.keys(game.owners).some((t) => game.owners[t] === socket.id)) {
-      // they were already eliminated while gone (grace expired): they can't rejoin
-      socket.emit("gameLost", { message: "Your match ended while you were away. Return to the menu to start a new one." });
+    const uid = socket.uid;
+    if (!uid) { fail("Your session expired. Sign in again to return to your match."); return; }
+    if (game.phase === "over") {
+      if (game.endPayload) socket.emit("gameOver", game.endPayload);
+      else fail("This match has already ended.");
       return;
     }
-    cancelDisconnectTimer(game, socket.id);
-    socket.join(roomId);
-    socket.emit("matchFound", { roomId, playerId: socket.id, state: serializeStateFor(game, socket.id), settings: game.settings, rulesFlow: false, ready: [] });
-    socket.emit("gameState", serializeStateFor(game, socket.id));
+
+    // Fast path: this socket is still the seat (brief network blip, same id).
+    const same = game.players[socket.id];
+    if (same && !same.isBot && same.uid === uid && same.alive) {
+      socket.data.playerId = socket.id;
+      cancelDisconnectTimer(game, socket.id);
+      socket.join(game.roomId);
+      socket.join(socket.id);
+      socket.emit("matchFound", {
+        roomId, playerId: socket.id, state: serializeStateFor(game, socket.id),
+        settings: game.settings, rulesFlow: game.phase === "rules",
+        ready: game.phase === "rules" ? [...game.rulesReady] : []
+      });
+      socket.emit("gameState", serializeStateFor(game, socket.id));
+      return;
+    }
+
+    // Cold start: find the seat by uid and rebind the new socket to it, so
+    // orders, timers, rooms and per-seat events all keep using the same player.
+    const candidates = Object.values(game.players).filter((p) => !p.isBot && p.uid === uid && p.alive);
+    if (!candidates.length) { fail("Your match ended while you were away. Return to the menu to start a new one."); return; }
+    let me = candidates.find((p) => {
+      if (p.id === socket.id) return true;
+      const old = io.sockets.sockets.get(p.sid || p.id);
+      return !old;
+    });
+    if (!me) me = candidates[0];
+    if (game.phase === "over") { fail("This match has already ended."); return; }
+    const oldSid = me.sid;
+    if (oldSid && oldSid !== socket.id && io.sockets.sockets.get(oldSid)) {
+      fail("You are already connected to this match on another device.");
+      return;
+    }
+
+    socket.data.playerId = me.id;
+    me.sid = socket.id;
+    socket.join(game.roomId);
+    socket.join(me.id);   // personal events addressed to the seat reach this socket
+    if (Array.isArray(game.humanSockets)) {
+      game.humanSockets = game.humanSockets.filter((s) => s && s.id !== oldSid && s.id !== me.id);
+      game.humanSockets.push(socket);
+    }
+    cancelDisconnectTimer(game, me.id);
+    socket.emit("matchFound", {
+      roomId: game.roomId, playerId: me.id,
+      state: serializeStateFor(game, me.id),
+      settings: game.settings,
+      rulesFlow: game.phase === "rules",
+      ready: game.phase === "rules" ? [...game.rulesReady] : []
+    });
+    socket.emit("gameState", serializeStateFor(game, me.id));
   }));
 
   socket.on("disconnect", safeHandler(socket, () => {
     removeFromQueue(socket);
     removeSocketFromLobby(socket);
+    const pid = pidOf(socket);
 
     for (const roomId in rooms) {
       const game = rooms[roomId];
-      if (!game.players[socket.id]) continue;
+      if (!game.players[pid]) continue;
       if (game.phase === "rules") {
         // Not started yet: drop the player from the ready count immediately.
-        releasePlayerFromBoard(game, socket.id);
+        releasePlayerFromBoard(game, pid);
         dropHumanFromRules(game, socket);
         continue;
       }
       // In play: keep the board intact and wait for a possible reconnection.
       // If the player does not come back, eliminate them when the grace ends.
-      if (game.disconnectTimers && game.disconnectTimers[socket.id]) {
-        clearTimeout(game.disconnectTimers[socket.id]);
+      if (game.disconnectTimers && game.disconnectTimers[pid]) {
+        clearTimeout(game.disconnectTimers[pid]);
       }
-      game.disconnectTimers[socket.id] = setTimeout(() => {
-        eliminateAfterGrace(game, socket.id);
+      game.disconnectTimers[pid] = setTimeout(() => {
+        eliminateAfterGrace(game, pid);
       }, DISCONNECT_GRACE_MS);
       // Tell the room that a player has gone so others know (state is unchanged)
-      io.to(roomId).emit("playerAway", { roomId, playerId: socket.id });
+      io.to(roomId).emit("playerAway", { roomId, playerId: pid });
     }
   }));
 });
