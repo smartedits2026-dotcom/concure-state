@@ -1,3 +1,9 @@
 .firebase/
 .netlify/
 node_modules/
+serviceAccount*.json
+*-service-account*.json
+backups/
+*.keystore
+*.jks
+keystore.properties

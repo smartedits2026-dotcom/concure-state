@@ -23,11 +23,13 @@ In the [Firebase console](https://console.firebase.google.com) for project `coun
      (server-written; the client only reads its own profile).
    - root-level `chats` and `trades` are denied (the server relays them).
 
-> Current setup: Render does not have `FIREBASE_SERVICE_ACCOUNT`, so the v12 server's Admin
-> writer is dormant and `/api/profile` returns 503. Resume still works because ID tokens are
-> verified with Google's public keys. To enable rewards, purchases, the leaderboard, the admin
-> backup and the one-time history reset, set `FIREBASE_SERVICE_ACCOUNT` on Render (JSON string
-> or base64) and redeploy. The client no longer writes stats/history. Never commit the key.
+> Current setup: `FIREBASE_SERVICE_ACCOUNT` is set on Render (the service reports
+> `firebaseAdmin: true`), but the live build was still **v11** when this was written, so server-written
+> rewards/purchases were not active until the v12 commit was redeployed. After redeploying, confirm
+> `/health` shows `version:12` and `firebaseAdmin:true`. With the service account the v12 Admin writer
+> is live and `/api/profile` no longer returns 503. Resume works either way because ID tokens are
+> verified with Google's public keys when no service account is set. The client no longer writes
+> stats/history. Never commit the key.
 
 ## Step 1 — Deploy the server (Render)
 
