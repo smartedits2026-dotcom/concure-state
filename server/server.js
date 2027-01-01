@@ -3564,7 +3564,7 @@ io.on("connection", (socket) => {
 // Admin credentials were accepted, so server-written results are actually live.
 app.get("/health", (req, res) => res.json({
   ok: true,
-  version: 9,
+  version: 10,
   firebaseAdmin: !!firebaseState.admin,
   firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
 }));
