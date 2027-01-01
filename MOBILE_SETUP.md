@@ -5,7 +5,7 @@ have been produced in this environment: a debug APK and signed release APK/AAB v
 `mobile/dist/` (details in §7). This environment has no physical Android/iOS device and no
 Apple toolchain, so **no real-device run and no iOS build** were produced here. The project
 builds with Android Studio, the CLI, or the included GitHub Actions workflow. The live server
-is deployed and reports **v11**:
+is deployed and reports **v12** (server-authoritative rewards).
 
 `https://concure-state.onrender.com/version`
 
@@ -106,8 +106,8 @@ always works.
 4. **Server-side history/pushes (optional)**: Project settings → Service accounts → Generate
    private key → set `FIREBASE_SERVICE_ACCOUNT` on Render (raw JSON or a JSON string/base64;
    never commit). With it, `/health` shows `firebaseAdmin: true`, the server writes results
-   (and the client skips its own write via `serverRecorded`), and FCM live alerts can be sent.
-   Without it: the game runs, the client writes history, and FCM live alerts are not sent.
+   (and the client only reads its own profile), and FCM live alerts can be sent.
+   Without it: `/api/profile` returns 503, rewards/purchases do not persist, the leaderboard is unavailable and FCM live alerts are not sent.
    ID-token verification — and therefore resume — does not need this: the server falls back to
    Google's public Firebase keys, so `/health` may show `firebaseAdmin: false` with
    `firebaseIdTokenMethod: "google-public-keys"` while resume still works.

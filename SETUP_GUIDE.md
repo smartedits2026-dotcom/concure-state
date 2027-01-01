@@ -17,17 +17,17 @@ In the [Firebase console](https://console.firebase.google.com) for project `coun
 2. **Realtime Database → Rules**: publish `database.rules.json` from this repo (see Step 2 below).
    The rules currently allow a signed-in user to write only their own profile data:
    - `displayName` (1–20 characters);
-   - `wins`, `gamesPlayed`, `captures`, `conquered` (numbers) and `history`
-     (entries with `result` and `timestamp`); and to read their own `users/{uid}`.
+   - `displayName` (1–20 characters) only; read their own `users/{uid}`.
+    - Coins, XP, trophies, items, unlocks, missions, daily and history are written only
+      by the server (Firebase Admin).
+     (server-written; the client only reads its own profile).
    - root-level `chats` and `trades` are denied (the server relays them).
 
-> Current setup: Render does not have `FIREBASE_SERVICE_ACCOUNT`, so the server's Admin-based
-> result writer is dormant and the client writes its own stats/history to `users/{uid}`
-> (which is why those rules are open to the owner). ID tokens are still verified with Google's
-> public Firebase keys, so background/return resume works without the service account. If you
-> later set the service account on Render, the server records results and the client skips its
-> own write (the payload's `serverRecorded` flag); at that point you can tighten the rules by
-> removing the `.write` for wins/gamesPlayed/captures/conquered/history.
+> Current setup: Render does not have `FIREBASE_SERVICE_ACCOUNT`, so the v12 server's Admin
+> writer is dormant and `/api/profile` returns 503. Resume still works because ID tokens are
+> verified with Google's public keys. To enable rewards, purchases, the leaderboard, the admin
+> backup and the one-time history reset, set `FIREBASE_SERVICE_ACCOUNT` on Render (JSON string
+> or base64) and redeploy. The client no longer writes stats/history. Never commit the key.
 
 ## Step 1 — Deploy the server (Render)
 
@@ -46,17 +46,18 @@ Environment variables (defaults in parentheses):
 | --- | --- |
 | `PORT` | Port to listen on (Render sets this automatically) |
 | `FIREBASE_SERVICE_ACCOUNT` | **Optional.** If set (JSON string or base64), the Firebase Admin SDK writes results/stats/history server-side and the server can send FCM pushes. ID tokens are still verified with Google public keys when it is absent, so resume works either way. Without it the game plays normally, the client writes its own history, and live FCM alerts are not sent. Never commit the key. |
+| `ADMIN_TOKEN` | Token required for `GET /api/admin/backup` (server-side backup export). Set this on Render and pass it as `x-admin-token` when calling the endpoint. |
 | `FIREBASE_DATABASE_URL` | Realtime Database URL (default `https://councure-the-state-default-rtdb.firebaseio.com`) |
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
 | `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
 | `DIPLOMACY_ROUND_MS` (60000) | Diplomacy round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v11 …` (v11: verifies Firebase ID
-tokens with Google public keys when no service account is set, so resume works on free hosts;
-v10: uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM
-push hooks). The Diplomacy client needs the v9 rules handshake: do not publish `index.html`
-until Render shows v9 or later.
+`GET /version` on this build returns `State Conquest server - v12 …` (v12: server-authoritative
+coins/XP/trophies/unlocks/history, one-time purchase/claim/match ledger, daily 50 and 3x60
+missions, leaderboard, admin backup, display/name APIs; one-time history reset only via
+`tools/history-reset.js`; v11 verifies Firebase ID tokens with Google public keys when no
+service account is set).
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
@@ -91,6 +92,27 @@ await db.ref("chats/test").set({});
 // After enabling FIREBASE_SERVICE_ACCOUNT and tightening the rules, the own-wins/history
 // writes above would also be denied (the server writes them instead).
 ```
+
+## History reset (v12, one-time, script only)
+
+The one-time history reset is run with `tools/history-reset.js`, never over HTTP:
+
+1. Set `FIREBASE_SERVICE_ACCOUNT` locally or on Render.
+2. Dry run (writes a full backup, prints the exact deletions, changes nothing):
+   `node tools/history-reset.js`
+3. Review the backup file in `backups/` and the deletion list. The script also keeps
+   coins, XP, trophies, items, unlocks, missions, daily and settings.
+4. Apply (requires the backup path and both confirmations):
+   `node tools/history-reset.js --apply --backup backups/<file> --confirm RESET_HISTORY --i-understand-that-history-will-be-empty`
+5. The script writes `backups/.history-reset-applied`; a second run is blocked unless
+   `--force-one-time` is passed with a new verified backup. It also sets
+   `_meta/historyReset` in the database.
+
+Email-only account count (before removing the email/password login forms):
+`node tools/email-only-count.js` prints how many password-only accounts exist and how
+they keep progress (link Google via "Save with Google"; the UID stays the same, so no
+data is lost). Run it after setting `FIREBASE_SERVICE_ACCOUNT`; report the count and
+wait for explicit approval before removing the email/password forms.
 
 ## Step 3 — What to test
 

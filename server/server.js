@@ -8,6 +8,14 @@ const crypto = require("crypto");
 const { Server } = require("socket.io");
 
 const app = express();
+app.use(express.json({ limit: "256kb" }));
+app.use((req, res, next) => {
+  res.set("Access-Control-Allow-Origin", "*");
+  res.set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token");
+  res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
@@ -766,6 +774,251 @@ async function verifyFirebaseToken(idToken) {
   return verifyFirebaseTokenWithPublicKeys(idToken);
 }
 
+// ---------------------------------------------------------------------------
+// Rewards, shop, daily missions and history ledger.
+// All writes below happen in Firebase Admin transactions, so a client can never
+// grant itself coins/XP/trophies/items or write a match result twice.
+// ---------------------------------------------------------------------------
+const REWARDS = {
+  onlineWin:   { coins: 100, xp: 100, trophies: 25 },
+  onlineLoss:  { coins: 25,  xp: 40,  trophies: -10 },
+  soloWin:     { coins: 30,  xp: 30,  trophies: 0 },
+  soloLoss:    { coins: 8,   xp: 12,  trophies: 0 },
+  daily:       50,
+  mission:     60
+};
+const MIN_REWARD_SECONDS = 120;   // first 2 minutes of a match earn nothing
+const FLAG_COLORS = ["red", "blue", "green", "yellow", "purple", "white"];
+const SHIELD_ITEM = "shield";
+const CLOCK_STYLE = "style:classic";
+
+const ITEMS = {
+  "flag:red":     { id: "flag:red",     name: "Red flag",     category: "Flag colours", price: 0,   free: true,  desc: "Your current flag style." },
+  "flag:blue":    { id: "flag:blue",    name: "Blue flag",    category: "Flag colours", price: 0,   free: true,  desc: "A free flag colour." },
+  "flag:green":   { id: "flag:green",   name: "Green flag",   category: "Flag colours", price: 0,   free: true,  desc: "A free flag colour." },
+  "flag:yellow":  { id: "flag:yellow",  name: "Yellow flag",  category: "Flag colours", price: 0,   free: true,  desc: "A free flag colour." },
+  "flag:purple":  { id: "flag:purple",  name: "Purple flag",  category: "Flag colours", price: 0,   free: true,  desc: "A free flag colour." },
+  "flag:white":   { id: "flag:white",   name: "White flag",   category: "Flag colours", price: 0,   free: true,  desc: "A free flag colour." },
+  "shield":       { id: "shield",       name: "Shield",       category: "Display items", price: 0, free: true, desc: "Free display shield." },
+  "trophy":       { id: "trophy",       name: "Trophy badge", category: "Display items", price: 0,   free: true,  desc: "Unlocks at 25 real-player wins." },
+  "crown":        { id: "crown",        name: "Crown",        category: "Display items", price: 1500, free: false, desc: "A 1,500-coin crown." },
+  "castle":       { id: "castle",       name: "Castle",       category: "Display items", price: 0,   free: true,  desc: "Unlocks at level 10." },
+  "cap:1":        { id: "cap:1",        name: "Capital icon I", category: "Capital icons", price: 500,  free: false, desc: "500-coin capital icon." },
+  "cap:2":        { id: "cap:2",        name: "Capital icon II", category: "Capital icons", price: 900, free: false, desc: "900-coin capital icon." },
+  "cap:3":        { id: "cap:3",        name: "Capital icon III", category: "Capital icons", price: 1500, free: false, desc: "1,500-coin capital icon." },
+  "arrow:1":      { id: "arrow:1",      name: "Attack arrow I", category: "Attack arrows", price: 500,  free: false, desc: "500-coin attack arrow." },
+  "arrow:2":      { id: "arrow:2",      name: "Attack arrow II", category: "Attack arrows", price: 900, free: false, desc: "900-coin attack arrow." },
+  "arrow:3":      { id: "arrow:3",      name: "Attack arrow III", category: "Attack arrows", price: 1500, free: false, desc: "1,500-coin attack arrow." }
+};
+
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+function num(v, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : (fallback === undefined ? 0 : fallback);
+}
+function clampInt(v, min, max, fallback) {
+  const n = Math.round(num(v, fallback));
+  return Math.max(min, Math.min(max, n));
+}
+function defaultMissions() {
+  return [
+    { id: "capture10", title: "Capture 10 states", target: 10, progress: 0, reward: REWARDS.mission, claimed: false },
+    { id: "play3",     title: "Play 3 matches",    target: 3,  progress: 0, reward: REWARDS.mission, claimed: false },
+    { id: "winOnline", title: "Win 1 online match", target: 1, progress: 0, reward: REWARDS.mission, claimed: false }
+  ];
+}
+function defaultProfile(uid) {
+  const now = Date.now();
+  const d = {
+    displayName: "Player",
+    coins: 100,
+    xp: 0,
+    level: 1,
+    trophies: 500,
+    items: [CLOCK_STYLE, SHIELD_ITEM, "flag:red"].concat(FLAG_COLORS.map((c) => "flag:" + c)),
+    purchases: {},
+    historyByMatch: {},
+    history: [],
+    matchLedger: {},
+    lastMatchIds: {},
+    gamesPlayed: 0,
+    wins: 0,
+    captures: 0,
+    conquered: 0,
+    realWins: 0,
+    missionsDay: todayKey(),
+    missions: defaultMissions(),
+    dailyDay: todayKey(),
+    dailyClaimed: false,
+    selectedFlag: "flag:red",
+    selectedShield: true,
+    selectedCapital: "cap:1",
+    selectedArrow: "arrow:1",
+    lastLevelUps: 0,
+    lastLevelUpCoins: 0,
+    lastLevelUpAt: 0,
+    createdAt: now,
+    updatedAt: now
+  };
+  if (uid) d.uid = uid;
+  return d;
+}
+function normalizeProfile(cur, uid) {
+  const d = (cur && typeof cur === "object") ? cur : {};
+  const out = Object.assign(defaultProfile(), d);
+  if (uid) out.uid = uid;
+  out.coins = Math.max(0, Math.floor(num(out.coins, 0)));
+  out.xp = Math.max(0, Math.floor(num(out.xp, 0)));
+  out.level = clampInt(out.level, 1, 10000, 1);
+  out.trophies = Math.max(0, Math.floor(num(out.trophies, 500)));
+  out.gamesPlayed = Math.max(0, Math.floor(num(out.gamesPlayed, 0)));
+  out.wins = Math.max(0, Math.floor(num(out.wins, 0)));
+  out.captures = Math.max(0, Math.floor(num(out.captures, 0)));
+  out.conquered = Math.max(0, Math.floor(num(out.conquered, 0)));
+  out.realWins = Math.max(0, Math.floor(num(out.realWins, 0)));
+  if (!Array.isArray(out.items)) out.items = defaultProfile().items;
+  const seen = new Set();
+  out.items = out.items.filter((id) => { if (typeof id !== "string" || seen.has(id)) return false; seen.add(id); return true; });
+  for (const id of [CLOCK_STYLE, SHIELD_ITEM, "flag:red"]) if (!out.items.includes(id)) out.items.push(id);
+  for (const c of FLAG_COLORS) if (!out.items.includes("flag:" + c)) out.items.push("flag:" + c);
+  if (!out.purchases || typeof out.purchases !== "object" || Array.isArray(out.purchases)) out.purchases = {};
+  if (!out.historyByMatch || typeof out.historyByMatch !== "object" || Array.isArray(out.historyByMatch)) out.historyByMatch = {};
+  if (!out.matchLedger || typeof out.matchLedger !== "object" || Array.isArray(out.matchLedger)) out.matchLedger = {};
+  if (!out.lastMatchIds || typeof out.lastMatchIds !== "object" || Array.isArray(out.lastMatchIds)) out.lastMatchIds = {};
+  if (!Array.isArray(out.history)) out.history = [];
+  if (!out.selectedFlag || !out.items.includes(out.selectedFlag)) out.selectedFlag = out.items.includes("flag:red") ? "flag:red" : out.items[0];
+  if (typeof out.selectedShield !== "boolean") out.selectedShield = out.items.includes(SHIELD_ITEM);
+  if (!out.selectedCapital || !out.items.includes(out.selectedCapital)) out.selectedCapital = out.items.includes("cap:1") ? "cap:1" : null;
+  if (!out.selectedArrow || !out.items.includes(out.selectedArrow)) out.selectedArrow = out.items.includes("arrow:1") ? "arrow:1" : null;
+  out.lastLevelUps = Math.max(0, Math.floor(num(out.lastLevelUps, 0)));
+  out.lastLevelUpCoins = Math.max(0, Math.floor(num(out.lastLevelUpCoins, 0)));
+  out.lastLevelUpAt = Math.max(0, Math.floor(num(out.lastLevelUpAt, 0)));
+  const day = todayKey();
+  if (out.missionsDay !== day) { out.missionsDay = day; out.missions = defaultMissions(); }
+  if (!Array.isArray(out.missions)) out.missions = defaultMissions();
+  if (out.dailyDay !== day) { out.dailyDay = day; out.dailyClaimed = false; }
+  out.updatedAt = Date.now();
+  return out;
+}
+function addXpAndLevel(d, gain) {
+  let remaining = Math.max(0, Math.floor(num(gain, 0)));
+  let levelCoins = 0;
+  const startLevel = d.level;
+  while (remaining > 0) {
+    const need = d.level * 100 - d.xp;
+    if (remaining < need) { d.xp += remaining; remaining = 0; break; }
+    d.xp = 0;
+    d.level += 1;
+    const coin = d.level * 10;
+    d.coins += coin;
+    levelCoins += coin;
+    remaining -= need;
+  }
+  // If the profile was already at/over a threshold, catch it up before adding.
+  while (d.level > startLevel && d.xp >= d.level * 100) {
+    d.xp -= d.level * 100;
+    d.level += 1;
+    const coin = d.level * 10;
+    d.coins += coin;
+    levelCoins += coin;
+  }
+  return { levelCoins, levelsUp: d.level - startLevel };
+}
+function trophyTier(trophies) {
+  if (trophies >= 2000) return "Diamond";
+  if (trophies >= 1400) return "Platinum";
+  if (trophies >= 1000) return "Gold";
+  if (trophies >= 500) return "Silver";
+  return "Bronze";
+}
+function itemOwned(d, id) { return Array.isArray(d.items) && d.items.includes(id); }
+function itemRequirementError(item, d) {
+  if (!item) return "Unknown item.";
+  if (item.id === "trophy" && num(d.realWins, 0) < 25) return "Trophy badge unlocks at 25 real-player wins.";
+  if (item.id === "castle" && d.level < 10) return "Castle unlocks at level 10.";
+  return "";
+}
+function publicProfile(d) {
+  const nextThreshold = d.level * 100;
+  const tier = trophyTier(d.trophies);
+  return {
+    uid: d.uid || null,
+    displayName: d.displayName || "Player",
+    coins: d.coins,
+    xp: d.xp,
+    level: d.level,
+    nextLevelXp: Math.max(0, nextThreshold - d.xp),
+    trophies: d.trophies,
+    trophyTier: tier,
+    trophiesToNextTier: Math.max(0, ({ Bronze: 500, Silver: 1000, Gold: 1400, Platinum: 2000, Diamond: 2000 }[tier] || 500) - d.trophies),
+    gamesPlayed: d.gamesPlayed,
+    wins: d.wins,
+    captures: d.captures,
+    conquered: d.conquered,
+    realWins: d.realWins,
+    items: d.items,
+    catalog: ITEMS,
+    display: {
+      flag: d.selectedFlag || null,
+      shield: !!d.selectedShield,
+      capital: d.selectedCapital || null,
+      arrow: d.selectedArrow || null
+    },
+    history: Object.values(d.historyByMatch && typeof d.historyByMatch === "object" ? d.historyByMatch : {})
+      .concat(Array.isArray(d.history) ? d.history : [])
+      .filter((e) => e && e.matchId)
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 100),
+    lastLevelUps: d.lastLevelUps,
+    lastLevelUpCoins: d.lastLevelUpCoins,
+    lastLevelUpAt: d.lastLevelUpAt,
+    daily: {
+      date: d.dailyDay,
+      claimed: !!d.dailyClaimed,
+      amount: REWARDS.daily,
+      nextResetInMs: Math.max(0, new Date(todayKey() + "T00:00:00.000Z").getTime() + 86400000 - Date.now())
+    },
+    missions: (d.missions || []).map((m) => ({ ...m, claimable: !m.claimed && m.progress >= m.target })),
+    updatedAt: d.updatedAt
+  };
+}
+function rewardFor(game, h, didWin, isDraw, only, seconds) {
+  const solo = !!game.solo;
+  const humans = Object.values(game.players || {}).filter((p) => !p.isBot && p.uid);
+  const realOnline = !solo && humans.length >= 2;
+  const eligible = seconds >= MIN_REWARD_SECONDS;
+  let coins = 0, xp = 0, trophies = 0;
+  if (eligible) {
+    if (solo) {
+      coins = didWin ? REWARDS.soloWin.coins : REWARDS.soloLoss.coins;
+      xp = didWin ? REWARDS.soloWin.xp : REWARDS.soloLoss.xp;
+    } else {
+      coins = didWin ? REWARDS.onlineWin.coins : REWARDS.onlineLoss.coins;
+      xp = didWin ? REWARDS.onlineWin.xp : REWARDS.onlineLoss.xp;
+      if (realOnline) trophies = didWin ? REWARDS.onlineWin.trophies : (isDraw ? 0 : REWARDS.onlineLoss.trophies);
+    }
+  }
+  return { coins, xp, trophies, eligible, realOnline, seconds };
+}
+function updateMissions(d, entry, didWin, isDraw, only, seconds) {
+  if (d.missionsDay !== todayKey()) { d.missionsDay = todayKey(); d.missions = defaultMissions(); }
+  const missions = Array.isArray(d.missions) ? d.missions : defaultMissions();
+  for (const m of missions) {
+    if (m.claimed) continue;
+    if (m.id === "capture10") m.progress = clampInt((num(m.progress, 0) + (entry.captures || 0)), 0, m.target);
+    else if (m.id === "play3") m.progress = clampInt((num(m.progress, 0) + 1), 0, m.target);
+    else if (m.id === "winOnline") {
+      const humans = Object.entries(entry._gamePlayers || {}).filter(([pid, p]) => !p.isBot && p.uid).length;
+      if (!entry._solo && humans >= 2 && didWin && !only && seconds >= MIN_REWARD_SECONDS) {
+        m.progress = clampInt((num(m.progress, 0) + 1), 0, m.target);
+      }
+    }
+  }
+  d.missions = missions;
+}
+
 // Write one finished match for every eligible human player (server-authoritative).
 // outcome: { winners: [socketIds], draw: boolean, reason, only: [socketIds]? }
 // `only` records just those players (used when a player surrenders mid-match).
@@ -777,37 +1030,68 @@ async function recordGameResults(game, outcome) {
   const isDraw = !!(outcome && outcome.draw);
   const only = outcome && Array.isArray(outcome.only) ? new Set(outcome.only) : null;
   const humans = Object.values(game.players).filter((p) => !p.isBot && p.uid && (!only || only.has(p.id)) && !game.recorded[p.id]);
-  const solo = !!game.solo;
   let written = 0;
   for (const h of humans) {
     game.recorded[h.id] = true;   // mark first: a disconnect/tick race can never write twice
     const s = (game.stats && game.stats[h.id]) || { captures: 0, conquered: 0, claimed: 0, peak: 0, list: [] };
     const didWin = !only && !isDraw && winners.has(h.id);
     const result = isDraw ? "draw" : didWin ? "win" : "loss";
+    const matchId = String(game.roomId) + ":" + h.uid;
+    const seconds = Math.max(0, Math.round((Date.now() - (game.startedAt || Date.now())) / 1000));
+    const rewards = rewardFor(game, h, didWin, isDraw, !!only, seconds);
     const entry = {
-      result, timestamp: Date.now(),
+      matchId, result, timestamp: Date.now(),
       map: (game.settings && game.settings.map) || "classic",
-      mode: solo ? "Solo" : (game.mode === "teams" ? "Team" : "Online"),
+      mode: game.solo ? "Solo" : (game.mode === "teams" ? "Team" : "Online"),
       gameMode: game.gameMode || "rapid",
       countries: game.countries ? game.countries.length : ((game.settings && game.settings.countries) || 0),
       players: Object.keys(game.players).length,
-      seconds: Math.max(0, Math.round((Date.now() - (game.startedAt || Date.now())) / 1000)),
+      seconds,
       captures: s.captures || 0, conquered: s.conquered || 0, claimed: s.claimed || 0, peak: s.peak || 0,
-      captured: Array.isArray(s.list) ? s.list.slice(0, 60) : []
+      captured: Array.isArray(s.list) ? s.list.slice(0, 60) : [],
+      rewards: { coins: rewards.coins, xp: rewards.xp, trophies: rewards.trophies, eligible: rewards.eligible },
+      winner: didWin,
+      leftEarly: !!only
     };
     try {
       const ref = db.ref("users/" + h.uid);
+      let already = false;
       await ref.transaction((cur) => {
-        const d = cur && typeof cur === "object" ? cur : {};
+        const d = normalizeProfile(cur, h.uid);
+        const ledger = d.matchLedger || {};
+        if (ledger[matchId]) { already = true; return d; }
+        ledger[matchId] = Date.now();
+        d.matchLedger = ledger;
+        d.historyByMatch = d.historyByMatch || {};
+        d.historyByMatch[matchId] = entry;
         d.displayName = d.displayName || h.name;
-        d.gamesPlayed = (Number(d.gamesPlayed) || 0) + 1;
-        if (result === "win") d.wins = (Number(d.wins) || 0) + 1;
+        d.gamesPlayed = (num(d.gamesPlayed, 0) + 1);
+        if (result === "win") d.wins = (num(d.wins, 0) + 1);
         else if (d.wins === undefined) d.wins = 0;
-        d.captures = (Number(d.captures) || 0) + entry.captures;
-        d.conquered = (Number(d.conquered) || 0) + entry.conquered;
+        d.captures = (num(d.captures, 0) + (s.captures || 0));
+        d.conquered = (num(d.conquered, 0) + (s.conquered || 0));
+        if (rewards.eligible) {
+          d.coins = Math.max(0, num(d.coins, 0) + rewards.coins);
+          d.trophies = Math.max(500, num(d.trophies, 500) + rewards.trophies);
+        }
+        const xpResult = addXpAndLevel(d, rewards.xp);
+        entry.rewards.levelCoins = xpResult.levelCoins;
+        entry.rewards.levelsUp = xpResult.levelsUp;
+        if (xpResult.levelsUp > 0) {
+          d.lastLevelUps = num(d.lastLevelUps, 0) + xpResult.levelsUp;
+          d.lastLevelUpCoins = num(d.lastLevelUpCoins, 0) + xpResult.levelCoins;
+          d.lastLevelUpAt = Date.now();
+        }
+        d.realWins = (num(d.realWins, 0) + (rewards.realOnline && didWin && !only ? 1 : 0));
+        entry._solo = !!game.solo;
+        entry._gamePlayers = Object.fromEntries(Object.entries(game.players).map(([pid, p]) => [pid, { isBot: !!p.isBot, uid: p.uid }]));
+        updateMissions(d, entry, didWin, isDraw, !!only, seconds);
+        delete entry._solo;
+        delete entry._gamePlayers;
+        d.updatedAt = Date.now();
         return d;
       });
-      await ref.child("history").push(entry);
+      if (already) continue;
       written++;
     } catch (e) {
       console.error("recordGameResults failed for", h.uid, e && e.message);
@@ -3645,17 +3929,203 @@ io.on("connection", (socket) => {
 });
 
 // Open https://YOUR-SERVER-URL/version in a browser to confirm which server.js Render is running
+// ---------------------------------------------------------------------------
+// Authenticated API for the lobby. The browser never writes rewards, purchases
+// or history; every mutation is a Firebase Admin transaction bound to the uid
+// from the verified Firebase ID token.
+// ---------------------------------------------------------------------------
+function adminTokenOk(req) {
+  const expected = process.env.ADMIN_TOKEN || "";
+  return !!expected && String(req.get("x-admin-token") || "") === expected;
+}
+async function uidFromRequest(req) {
+  const token = (req.get("authorization") || "").replace(/^Bearer\s+/i, "") || req.get("x-firebase-token");
+  if (!token) return null;
+  const decoded = await verifyFirebaseToken(token);
+  return decoded && decoded.uid ? decoded.uid : null;
+}
+function profileRefFor(uid) { return firebaseState.db.ref("users/" + uid); }
+async function getOrCreateProfile(uid) {
+  const ref = profileRefFor(uid);
+  const snap = await ref.get();
+  if (snap.exists()) return snap.val() || {};
+  const d = defaultProfile(uid);
+  await ref.set(d);
+  return d;
+}
+app.get("/api/profile", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server (FIREBASE_SERVICE_ACCOUNT)." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  try {
+    const d = normalizeProfile(await getOrCreateProfile(uid), uid);
+    res.json({ ok: true, profile: publicProfile(d) });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post("/api/display-name", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  const name = req.body && typeof req.body.name === "string" ? req.body.name.trim() : "";
+  if (name.length < 3 || name.length > 20) return res.status(400).json({ ok: false, error: "Name must be 3-20 characters." });
+  try {
+    const ref = profileRefFor(uid);
+    let result = null;
+    await ref.transaction((cur) => {
+      const d = normalizeProfile(cur, uid);
+      d.displayName = name;
+      d.updatedAt = Date.now();
+      result = { ok: true, profile: publicProfile(d) };
+      return d;
+    });
+    res.json(result);
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post("/api/purchase", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  const itemId = req.body && req.body.itemId;
+  const item = ITEMS[itemId];
+  if (!item) return res.status(400).json({ ok: false, error: "Unknown item." });
+  try {
+    const ref = profileRefFor(uid);
+    let result = null;
+    await ref.transaction((cur) => {
+      const d = normalizeProfile(cur, uid);
+      if (itemOwned(d, itemId)) { result = { ok: true, owned: true, profile: publicProfile(d) }; return d; }
+      const need = itemRequirementError(item, d);
+      if (need) { result = { ok: false, error: need }; return d; }
+      if (item.price > 0 && d.coins < item.price) { result = { ok: false, error: "Not enough coins." }; return d; }
+      d.coins = Math.max(0, num(d.coins, 0) - item.price);
+      if (!d.items.includes(itemId)) d.items.push(itemId);
+      d.purchases = d.purchases || {};
+      d.purchases[itemId] = Date.now();
+      d.updatedAt = Date.now();
+      result = { ok: true, owned: false, profile: publicProfile(d) };
+      return d;
+    });
+    if (result && result.ok) res.json(result); else res.status(400).json(result || { ok: false, error: "Purchase failed." });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post("/api/display", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  const patch = req.body || {};
+  const allowed = new Set(["selectedFlag", "selectedShield", "selectedCapital", "selectedArrow"]);
+  const clean = {};
+  for (const k of allowed) if (patch[k] !== undefined) clean[k] = patch[k];
+  try {
+    const ref = profileRefFor(uid);
+    let result = null;
+    await ref.transaction((cur) => {
+      const d = normalizeProfile(cur, uid);
+      if (clean.selectedFlag !== undefined) {
+        if (!clean.selectedFlag || !d.items.includes(clean.selectedFlag)) { result = { ok: false, error: "Flag not owned." }; return d; }
+        d.selectedFlag = clean.selectedFlag;
+      }
+      if (clean.selectedShield !== undefined) {
+        if (!clean.selectedShield && !d.items.includes(SHIELD_ITEM)) { result = { ok: false, error: "Shield not owned." }; return d; }
+        d.selectedShield = !!clean.selectedShield;
+      }
+      if (clean.selectedCapital !== undefined) {
+        if (clean.selectedCapital && !d.items.includes(clean.selectedCapital)) { result = { ok: false, error: "Capital icon not owned." }; return d; }
+        d.selectedCapital = clean.selectedCapital || null;
+      }
+      if (clean.selectedArrow !== undefined) {
+        if (clean.selectedArrow && !d.items.includes(clean.selectedArrow)) { result = { ok: false, error: "Arrow not owned." }; return d; }
+        d.selectedArrow = clean.selectedArrow || null;
+      }
+      d.updatedAt = Date.now();
+      result = { ok: true, profile: publicProfile(d) };
+      return d;
+    });
+    res.status(result && result.ok ? 200 : 400).json(result || { ok: false, error: "Update failed." });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post("/api/daily/claim", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  try {
+    const ref = profileRefFor(uid);
+    let result = null;
+    await ref.transaction((cur) => {
+      const d = normalizeProfile(cur, uid);
+      if (d.dailyDay === todayKey() && d.dailyClaimed) { result = { ok: false, error: "Daily reward already claimed today." }; return d; }
+      d.dailyDay = todayKey();
+      d.dailyClaimed = true;
+      d.coins += REWARDS.daily;
+      d.updatedAt = Date.now();
+      result = { ok: true, profile: publicProfile(d) };
+      return d;
+    });
+    res.status(result && result.ok ? 200 : 400).json(result || { ok: false, error: "Claim failed." });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.post("/api/missions/claim", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  const uid = await uidFromRequest(req);
+  if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
+  const missionId = req.body && req.body.missionId;
+  try {
+    const ref = profileRefFor(uid);
+    let result = null;
+    await ref.transaction((cur) => {
+      const d = normalizeProfile(cur, uid);
+      const m = (d.missions || []).find((x) => x.id === missionId);
+      if (!m) { result = { ok: false, error: "Unknown mission." }; return d; }
+      if (m.claimed) { result = { ok: false, error: "Mission already claimed." }; return d; }
+      if (num(m.progress, 0) < num(m.target, 1)) { result = { ok: false, error: "Mission not complete yet." }; return d; }
+      m.claimed = true;
+      d.coins += REWARDS.mission;
+      d.updatedAt = Date.now();
+      result = { ok: true, mission: m, profile: publicProfile(d) };
+      return d;
+    });
+    res.status(result && result.ok ? 200 : 400).json(result || { ok: false, error: "Claim failed." });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.get("/api/leaderboard", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  try {
+    const snap = await firebaseState.db.ref("users").orderByChild("trophies").limitToLast(100).get();
+    const list = [];
+    snap.forEach((child) => {
+      const d = child.val() || {};
+      list.push({ uid: child.key, displayName: d.displayName || "Player", trophies: num(d.trophies, 500), level: num(d.level, 1), wins: num(d.wins, 0) });
+    });
+    list.sort((a, b) => b.trophies - a.trophies);
+    res.json({ ok: true, entries: list.slice(0, 100) });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+app.get("/api/admin/backup", async (req, res) => {
+  if (!firebaseState.db) return res.status(503).json({ ok: false, error: "Firebase Admin is not configured on the server." });
+  if (!adminTokenOk(req)) return res.status(401).json({ ok: false, error: "Admin token required." });
+  try {
+    const snap = await firebaseState.db.ref("users").get();
+    res.json({ ok: true, exportedAt: new Date().toISOString(), users: snap.val() || {} });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+// NOTE: there is intentionally no HTTP history-reset endpoint. Resets are run
+// once with tools/history-reset.js, which writes a verified backup, prints the
+// exact deletions, requires explicit confirmations, and leaves a one-time
+// marker so a second reset cannot run accidentally.
+
 // Safe status endpoint (no secrets): lets deploys confirm whether the Firebase
 // Admin credentials were accepted, so server-written results are actually live.
 app.get("/health", (req, res) => res.json({
   ok: true,
-  version: 11,
+  version: 12,
   firebaseAdmin: !!firebaseState.admin,
   firebaseIdTokenMethod: firebaseState.admin ? "service-account" : "google-public-keys",
-  firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set")
+  firebaseAdminError: firebaseState.admin ? null : (firebaseState.initError || "FIREBASE_SERVICE_ACCOUNT is not set"),
+  rewards: "server-side coins/xp/trophies/history/missions/daily/purchases",
+  reset: process.env.ALLOW_HISTORY_RESET === "true" ? "enabled" : "disabled"
 }));
 
-app.get("/version", (req, res) => res.send("State Conquest server - v11: verifies Firebase ID tokens with Google public keys when no service account is set, so resume works on free hosts; v10 adds uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks for ready/start/trade/pact/pact-broken. v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind, Shadow War and Diplomacy (Diplomacy/Shadow War show a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
+app.get("/version", (req, res) => res.send("State Conquest server - v12: server-authoritative coins/XP/trophies/unlocks/history, one-time purchase/claim/match ledger, daily 50 and 3x60 missions, leaderboard, admin backup, display/name APIs; one-time history reset only via tools/history-reset.js (verified backup + one-time marker); v11 verifies Firebase ID tokens with Google public keys when no service account is set, so resume works on free hosts; v10 adds uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks for ready/start/trade/pact/pact-broken. v9: Voronoi-touching neighbours in round modes (Rapid unchanged), 3 orders per Diplomacy round, one manual Move Capital in Mastermind, Shadow War and Diplomacy (Diplomacy/Shadow War show a capital), Ready-only match start (no auto-start timer, x/y ready), Leader Bounty (+5) and Capture Reward (+2 next round), Diplomacy pact breaks block growth and prizes for 2 rounds with a public announcement and breaker highlight, on top of v8 diplomacy (60 s rounds, 3+ sides, 3-round peace pacts, win by controlling half the world, server-relayed chat), v7 shadow, v6 mastermind"));
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module || !module.parent) {

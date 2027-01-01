@@ -5,19 +5,7 @@
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        "displayName": {
-          ".write": "auth != null && auth.uid === $uid",
-          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 20"
-        },
-        "wins": { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber()" },
-        "gamesPlayed": { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber()" },
-        "captures": { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber()" },
-        "conquered": { ".write": "auth != null && auth.uid === $uid", ".validate": "newData.isNumber()" },
-        "history": {
-          ".write": "auth != null && auth.uid === $uid",
-          ".validate": "newData.hasChildren(['result','timestamp'])"
-        },
-        "$other": { ".validate": false }
+        ".write": false
       }
     },
     "chats": { ".read": false, ".write": false },
