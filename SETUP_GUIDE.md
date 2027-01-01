@@ -15,16 +15,18 @@ In the [Firebase console](https://console.firebase.google.com) for project `coun
 
 1. **Authentication → Sign-in method**: enable **Email/Password** (and **Google** if you offer it).
 2. **Realtime Database → Rules**: publish `database.rules.json` from this repo (see Step 2 below).
-   The rules are deliberately strict:
-   - signed-in users can read only `users/{uid}` for their own uid;
-   - clients may write only their own `users/{uid}/displayName` (1–20 characters);
-   - `wins`, `gamesPlayed`, `captures`, `conquered`, `history`, chats and trades are **denied to
-     clients** — only the server (Firebase Admin, which bypasses rules) writes stats and history.
+   The rules currently allow a signed-in user to write only their own profile data:
+   - `displayName` (1–20 characters);
+   - `wins`, `gamesPlayed`, `captures`, `conquered` (numbers) and `history`
+     (entries with `result` and `timestamp`); and to read their own `users/{uid}`.
+   - root-level `chats` and `trades` are denied (the server relays them).
 
-> The old browser-side `recordGameResult` / Firebase `trades/` relay has been removed. The server is
-> the only writer of results, stats and history, so a modified client cannot forge wins. Results
-> require `FIREBASE_SERVICE_ACCOUNT` on Render; without it the game still plays, but no stats or
-> history are recorded.
+> Current setup: Render does not have `FIREBASE_SERVICE_ACCOUNT`, so the server's Admin-based
+> result writer is dormant and the client writes its own stats/history to `users/{uid}`
+> (which is why those rules are open to the owner). If you later set the service account on
+> Render, the server records results and the client skips its own write (the payload's
+> `serverRecorded` flag); at that point you can tighten the rules by removing the `.write`
+> for wins/gamesPlayed/captures/conquered/history.
 
 ## Step 1 — Deploy the server (Render)
 
@@ -41,15 +43,14 @@ Environment variables (defaults in parentheses):
 | Variable | Meaning |
 | --- | --- |
 | `PORT` | Port to listen on (Render sets this automatically) |
-| `FIREBASE_SERVICE_ACCOUNT` | **Required for live stats/history.** The Firebase service-account key JSON (raw JSON, a JSON string, or base64 of the JSON). Create it in Firebase Console → Project settings → Service accounts → Generate new private key, then paste it into Render's environment settings. Never commit it to this repo. |
+| `FIREBASE_SERVICE_ACCOUNT` | **Optional.** If set (JSON string or base64), the Firebase Admin SDK writes results/stats/history server-side and the server can send FCM pushes. Without it the game plays normally; the client writes its own history and live FCM alerts are not sent. Never commit the key. |
 | `FIREBASE_DATABASE_URL` | Realtime Database URL (default `https://councure-the-state-default-rtdb.firebaseio.com`) |
 | `QUICK_MATCH_WAIT_MS` (30000) | How long a Quick Match waits before offering "keep waiting / add bots" |
 | `MASTERMIND_ROUND_MS` (30000) | Mastermind round length (can be shortened for testing, e.g. 5000) |
 | `SHADOW_ROUND_MS` (40000) | Shadow War round length (shorten for testing, e.g. 8000) |
 | `DIPLOMACY_ROUND_MS` (60000) | Diplomacy round length (shorten for testing, e.g. 8000) |
 
-`GET /version` on this build returns `State Conquest server - v9 …`.
-The Diplomacy client needs v9: do not publish `index.html` until Render shows `v9`.
+`GET /version` on this build returns `State Conquest server - v10 …` (v10: uid-based resume with a 2-minute grace, 2-minute retention of finished results, and FCM push hooks). The Diplomacy client needs the v9 rules handshake: do not publish `index.html` until Render shows v9 or later.
 
 Quick Match **never** adds bots on its own: after the wait timer the player is offered
 "Add Bots & Start" or "Keep Waiting", and bots are only added if they choose.
@@ -73,14 +74,16 @@ Both hosts must serve the same `index.html` as the repo root.
 Quick verification from a signed-in browser console (or any Firebase client):
 
 ```js
-// Allowed: own display name
+// Allowed in the current (no server Admin) setup: own profile + own stats/history
 await db.ref("users/" + auth.currentUser.uid + "/displayName").set("MyName");
-// Denied (PERMISSION_DENIED): stats/history/trades/chats or another user's profile
 await db.ref("users/" + auth.currentUser.uid + "/wins").set(999);
-await db.ref("users/" + auth.currentUser.uid + "/history").push({ result: "win" });
+await db.ref("users/" + auth.currentUser.uid + "/history").push({ result: "win", timestamp: Date.now() });
+// Denied: another user's profile, root chats/trades
 await db.ref("users/someone-else/displayName").set("x");
 await db.ref("trades/test").set({});
 await db.ref("chats/test").set({});
+// After enabling FIREBASE_SERVICE_ACCOUNT and tightening the rules, the own-wins/history
+// writes above would also be denied (the server writes them instead).
 ```
 
 ## Step 3 — What to test

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">State Conquest</string>
+    <string name="title_activity_main">State Conquest</string>
+    <string name="package_name">com.stateconquest.app</string>
+    <string name="custom_url_scheme">com.stateconquest.app</string>
+</resources>

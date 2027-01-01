@@ -1,0 +1,32 @@
+{
+  "appId": "com.stateconquest.app",
+  "appName": "State Conquest",
+  "webDir": "www",
+  "backgroundColor": "#0a0c12",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false,
+    "hideUrlBar": true,
+    "initializeState": {
+      "splash": {
+        "launchDuration": 600,
+        "backgroundColor": "#0a0c12"
+      }
+    }
+  },
+  "plugins": {
+    "PushNotifications": {
+      "android": {
+        "tag": "StateConquest"
+      }
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_notify",
+      "iconColor": "#d4a94a"
+    },
+    "GoogleSignIn": {
+      "serverClientId": "REPLACE_WITH_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com",
+      "scope": "email profile"
+    }
+  }
+}

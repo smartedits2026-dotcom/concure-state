@@ -1,0 +1,346 @@
+# State Conquest — Native Android/iOS App: Setup, Build, Signing, Test Report
+
+**Status (1 Jan 2027):** The Capacitor 9 project in `mobile/` is complete. This environment has
+no JDK / Android SDK / Android Studio and no Apple toolchain, so **no APK/AAB binary and no
+real-device run were produced here**. The project builds with Android Studio or the included
+GitHub Actions workflow. The live server is deployed and reports **v10**:
+
+`https://concure-state.onrender.com/version`
+
+The website (`index.html`) was not modified by the native work; the native web bundle is built
+from it. Server changes are live on Render automatically from GitHub.
+
+---
+
+## 1. What is in the box
+
+- `mobile/` — Capacitor 9 Android + iOS project (app id `com.stateconquest.app`, name
+  "State Conquest").
+- `mobile/www` — generated web bundle (built from the root `index.html` by
+  `mobile/tools/build-mobile.js`). It vendors Socket.IO, Firebase compat, d3-delaunay and the
+  fonts locally, so the native app never loads a CDN. Online play still reaches Render.
+- `mobile/src/mobile-bridge.js` — native-only bridge, injected into the bundle:
+  - Google Sign-In through the native plugin + Firebase credential (the web popup is blocked
+    in a WebView); email login is unchanged.
+  - Session save/restore, pause/resume reconnect and `resumeGame`.
+  - Comeback reminders: local notifications at 1, 3 and 7 days at 10:00 (no night alerts),
+    max 3, cancelled on return/return-to-menu.
+  - FCM/APNs token registration and tap-to-resume; on/off toggle that also unregisters.
+  - Full-screen/safe-area handling, Android back handling, hiding the PWA bell/install UI.
+- `mobile/tools/build-mobile.js` — builds `mobile/www` from `index.html` (vendored libs, safe
+  areas, bridge + Google client id injected).
+- `mobile/tools/fetch-vendor.js` — downloads the vendored libraries/fonts (run when versions change).
+- `mobile/tools/make-android-icons.py/.js` and `mobile/tools/make-ios-assets.py/.js` — regenerate
+  launcher/splash assets from `mobile/resources/icon.png` and `splash.png` (both are the new logo).
+- `mobile/android/`, `mobile/ios/` — native projects (Capacitor 9).
+- `server/server.js` — session resume by uid, 2-minute disconnect grace, FCM hooks, 2-minute
+  retention of finished results; `server/resume-test.js` is a regression test.
+- `.github/workflows/android-build.yml` — builds a debug APK and, with secrets, a signed release AAB.
+- `MOBILE_SETUP.md` (this file), `SETUP_GUIDE.md` (deployment/history/rules, updated for the
+  current client-side history setup).
+
+### Current limitation on Google/FCM in the repo
+
+`mobile/capacitor.config.json` contains a placeholder Web OAuth client id
+(`REPLACE_WITH_WEB_OAUTH_CLIENT_ID...`) and the repo has no `google-services.json` (gitignored).
+Until you set them (§2), email login works; the Google button shows a clear "not configured"
+message, and FCM cannot send. The app still runs fully.
+
+---
+
+## 2. Accounts, keys and console settings (checklist)
+
+### Google Play Console
+- Google Play Developer account (one-time US$25). Create an app with **package name
+  `com.stateconquest.app`** (must equal `mobile/capacitor.config.json` → `appId`), default
+  language, store listing, content/data-safety declarations.
+- Use **Play App Signing**; upload your own keystore as the upload key. Play re-signs for users.
+- Upload an **Android App Bundle (.aab)** for Play; use a signed APK only for direct/sideload
+  testing. Internal testing track is the fastest way to install on a device.
+
+### Firebase (the existing project `councure-the-state`)
+1. **Project settings → Your apps → Add app → Android** with package name
+   `com.stateconquest.app`. Download `google-services.json` and place it at
+   `mobile/android/app/google-services.json`. Do **not** commit it (it is gitignored).
+   This is required for FCM and for Google Sign-In/Google Play services on Android.
+2. **Authentication → Sign-in method**: enable **Email/Password** and **Google**.
+   For Google, the Android app's SHA-1/SHA-256 must be registered (see Google Cloud below)
+   and the Web OAuth client configured; Firebase Auth will use the Web client for the ID token.
+3. **Cloud Messaging**: Firebase Cloud Messaging API (V1) enabled (normally automatic). FCM
+   delivery needs the Android app's `google-services.json` and the token registered by the app.
+4. **Server-side history/pushes (optional)**: Project settings → Service accounts → Generate
+   private key → set `FIREBASE_SERVICE_ACCOUNT` on Render (raw JSON or a JSON string/base64;
+   never commit). With it, `/health` shows `firebaseAdmin: true`, the server writes results
+   (and the client skips its own write via `serverRecorded`), and FCM live alerts can be sent.
+   Without it: the game runs, the client writes history, and FCM live alerts are not sent.
+
+### Google Cloud / OAuth for Google Sign-In
+- Get your signing fingerprints:
+  - Debug keystore: `keytool -list -v -keystore "%USERPROFILE%\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android`
+  - Upload/release keystore: same command with your keystore and alias.
+- Google Cloud Console → **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+  - **Android** client: app name, package `com.stateconquest.app`, SHA-1 and SHA-256.
+  - **Web** client: for the native plugin's `serverClientId` (the Web OAuth client id ending
+    in `.apps.googleusercontent.com`). This is what goes in
+    `mobile/capacitor.config.json → plugins.GoogleSignIn.serverClientId`.
+- Enable the necessary APIs (Google Sign-In/Identity Toolkit as prompted by Firebase Auth) and
+  make sure Firebase Auth's Google provider uses the Web config. A mismatch here produces
+  `DEVELOPER_ERROR` on the device.
+- After changing `serverClientId`, rebuild the web bundle: `npm run sync` (or
+  `npm run build:web` + `npx cap sync android`). The placeholder in the repo must be replaced.
+
+### Render (game server)
+- Connected to GitHub `smartedits2026-dotcom/concure-state`, auto-deploy on push to `main`.
+- Root `server`, build `npm install`, start `npm start`, health `/health`, version `/version`.
+- Optional env: `FIREBASE_SERVICE_ACCOUNT` (see above). Other tunables:
+  `DISCONNECT_GRACE_MS` (default 120000), `QUICK_MATCH_WAIT_MS`, round timers.
+- Free instances sleep (§6). A keep-alive ping to `/health` every 10–14 minutes (external
+  cron/scheduled service) or a paid plan keeps it warm for live play.
+
+### Apple / iOS (only if you have a Mac + Apple Developer account, US$99/yr)
+- Apple Developer Program, Xcode (latest), bundle id `com.stateconquest.app`, signing team,
+  Push Notifications capability + an APNs key/asset for FCM, App Store/TestFlight setup.
+- iOS cannot be built or tested from this Windows environment. The iOS assets have been
+  regenerated from the new logo, but building requires macOS/Xcode.
+
+---
+
+## 3. Build and sign (Android)
+
+### Option A — Android Studio (beginner-friendly)
+1. Install Android Studio (includes a JDK; accept the SDK/license prompts).
+2. Put `google-services.json` in `mobile/android/app/`.
+3. Set the Web OAuth client id in `mobile/capacitor.config.json` (§2), then in `mobile/`:
+   ```
+   npm ci
+   npm run build:web
+   npx cap sync android
+   ```
+   (or `npm run sync:android`; on this Windows/OneDrive setup use `npm.cmd` if npm scripts are blocked by execution policy.)
+4. Create a release keystore once (if you don't have one) and back it up offline:
+   ```
+   keytool -genkeypair -v -keystore release.keystore -alias stateconquest -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   Put it at `mobile/android/app/release.keystore`.
+5. Create `mobile/android/keystore.properties` (gitignored):
+   ```
+   storeFile=app/release.keystore
+   storePassword=YOUR_STORE_PASSWORD
+   keyAlias=stateconquest
+   keyPassword=YOUR_KEY_PASSWORD
+   ```
+   `android/app/build.gradle` reads this for release signing; debug builds don't need it.
+   If it is missing, a release build fails intentionally (no unsigned/debug-signed release).
+6. In Android Studio: **File → Open** → `mobile/android`, let Gradle sync.
+   - Testing APK: **Build → Build Bundle(s)/APK(s) → Build APK(s)** (release variant if signed,
+     or debug for quick testing).
+   - Play: **Build → Generate Signed Bundle / APK → Android App Bundle**, choose the release
+     keystore, version 1.0 (or higher).
+   Or CLI:
+   ```
+   cd mobile
+   npm ci
+   npm run build:web
+   npx cap sync android
+   cd android
+   gradlew.bat assembleRelease            # Windows
+   gradlew.bat bundleRelease              # AAB for Play (Windows)
+   # macOS/Linux: ./gradlew assembleRelease / bundleRelease
+   ```
+7. Outputs:
+   - `android/app/build/outputs/apk/release/app-release.apk` (sideload/testing)
+   - `android/app/build/outputs/bundle/release/app-release.aab` (Play)
+8. **Bump `versionCode` (and `versionName`) in `android/app/build.gradle` for every update.**
+   The stores reject an update with the same versionCode.
+9. Install a debug APK for testing: transfer it to the phone, allow "install unknown apps" for
+   the browser/file manager, open it; or `adb install -r app-debug.apk`.
+   For Play, upload the AAB to Internal testing and install via the link.
+
+### Option B — GitHub Actions (no local Android SDK)
+- `.github/workflows/android-build.yml` runs on push (relevant paths) or manual dispatch.
+  It runs the server resume tests, builds the web bundle, syncs Android, builds a **debug APK**,
+  and builds a **signed release AAB** when the keystore secret is present.
+- Repo secrets: `ANDROID_KEYSTORE_BASE64` (base64 of the keystore),
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+  Optional: `GOOGLE_SERVICES_JSON` (base64 of `google-services.json`) so CI can write it.
+- Actions → Android build → Run workflow; download `state-conquest-debug-apk` and/or
+  `state-conquest-release-aab`.
+- This builds artifacts; publishing to Play still uses Play Console (or a separate supply/fastlane step).
+
+---
+
+## 4. Updates, icons, and "no reinstall"
+
+- **Server changes** deploy from GitHub → Render automatically and need no app update. The
+  website (Firebase Hosting/Netlify) is published separately; the mobile app talks to the same
+  Render URL.
+- **Bundled web changes** (`index.html`, libs, bridge) require a new app build/version: rebuild
+  (`npm run sync`), bump `versionCode`, and ship a new AAB/APK. Play auto-updates installed
+  users; for sideload, install the new APK **over the top** (same package + signing key) — no
+  uninstall, app data preserved.
+- **Icon changes** ship with that over-the-top update; Android does not require reinstall.
+  If the launcher keeps showing the old icon, reboot, clear the launcher's cache/settings, or
+  re-add the home-screen shortcut. (For the website PWA, re-adding the shortcut is the
+  reliable workaround because the OS caches the home-screen icon.)
+- iOS: update through TestFlight/App Store or an over-the-air build; same bundle id/signing team.
+  No reinstall needed.
+
+---
+
+## 5. Behavior implemented (requirements map)
+
+- **Native app, local assets:** all libs/fonts bundled; no CDN at runtime; online play hits Render.
+  (The root website still uses its existing CDN-less/local setup as before.)
+- **Google sign-in:** native plugin → Firebase credential; email login retained. Web popup is
+  not used in the WebView. Requires the Web OAuth client id + Android OAuth client/SHA-1/256
+  and Firebase Auth Google enabled.
+- **Full screen/safe areas:** `viewport-fit=cover`, safe-area padding, landscape/portrait handling,
+  status bar/splash configuration. Back button: exits off-match; during a match it does not
+  close the game (use the HUD Surrender/Leave). This avoids accidental match loss.
+- **Minimize/return:** same screen and match. The bridge saves the room id every 10 s and on
+  pause; on resume/connect it re-emits `resumeGame`; the server reclaims the original seat by
+  uid within 2 minutes. If the app was closed past the grace, resume returns `gameLost` → menu.
+  If the match already ended, the server returns the stored `gameOver` result (retained 2 min).
+- **Server disconnect behavior:** a disconnected human is held ~2 minutes (env
+  `DISCONNECT_GRACE_MS`) instead of being removed; on return they reclaim the seat. If the match
+  ends, the result is kept for 2 minutes for late returns.
+- **Comeback reminders:** local notifications at 1, 3 and 7 days, scheduled at 10:00 (no night
+  alerts), max 3, cancelled when the app returns/opens or when alerts are disabled. Permission
+  is requested politely from the settings action (Android 13+ POST_NOTIFICATIONS). They are
+  device-side, so they still fire if the server is asleep.
+- **Live FCM/APNs:** match ready, a player pressed Ready, trade offer, peace proposal, pact
+  broken. Text is generic (no hidden info). Tap carries `roomId` and resumes that match/result.
+  On/off toggle in the native menu; off cancels reminders and unregisters the FCM token.
+  Requires `google-services.json`, a token registered via `registerPush`, and (for server-sent
+  pushes) `FIREBASE_SERVICE_ACCOUNT` on Render.
+- **PWA features remain** on the website (notifications bell, install prompt, chat/match alerts,
+  auto-update). The native app hides the PWA bell and uses the native channels.
+- **Render sleep** affects live availability/pushes, not the rules or local reminders (§6).
+
+---
+
+## 6. What Render sleep affects
+
+- Free Render instances spin down after roughly 15 minutes with no traffic; waking takes
+  ~30–60 seconds or more (cold start).
+- While asleep: no realtime connections (sockets drop/queue), matchmaking is delayed, and
+  **server-sent FCM pushes may be delayed or fail**. The 2-minute disconnect grace and the
+  2-minute result retention are server timers and do not advance while the process is asleep;
+  a player who disconnects during a sleep may not be timed out until the server wakes.
+- Not affected: game rules/design; the static website; **local** notifications/reminders
+  scheduled on the device (the phone fires them); a match already in progress on a warm server
+  may drop its sockets, and players must reconnect/rejoin.
+- Mitigation: ping `https://concure-state.onrender.com/health` every 10–14 minutes from an
+  external scheduler (or use a paid always-on plan). Keep-alive reduces cold starts but does
+  not guarantee instant push delivery during deploys/sleep. For competitive play, use a paid
+  always-on server.
+
+---
+
+## 7. Test report
+
+### Verified in this environment (local, automated)
+- `node server/resume-test.js` (with a short test grace) — all passed:
+  - a brand-new socket with the same uid reclaims the **same seat** and receives live `gameState`;
+  - `registerPush` stores the FCM token under `users/{uid}/pushToken`;
+  - after the grace expires, a late resume is rejected with `gameLost`;
+  - a 2-player custom match: guest surrender + leave ends the match, the winner receives
+    `gameOver`, and a late resume by the winner returns the stored result (not "lost");
+  - a planned-order (Mastermind) match: surrender ends it with a result and the result is
+    retained for late resume;
+  - the single end path emits `gameOver` once, sets phase `over`, clears timers and archives
+    the payload; `gameOver` includes `roomId`.
+- `node --check server/server.js` passes. Live `https://concure-state.onrender.com/version`
+  returns v10 with the new feature list (verified after deploy).
+- Mobile bundle: `node tools/build-mobile.js` succeeds; `mobile/www` contains no CDN references
+  (fonts/socket.io/Firebase/d3 are local); the bridge is inlined/copied and matches
+  `mobile/src/mobile-bridge.js`; `cap sync android` succeeds; the bundle is ~354 KB HTML plus
+  local vendor files.
+- Android/iOS launcher icons and splash regenerated from the new logo (pixel comparison diff 0
+  for the 1024 icon/2732 splash; mipmap diffs < 1 from resizing).
+- `server/resume-test.js` is wired as `npm run test:resume` and runs in the Android build workflow.
+
+### Not verified (cannot be in this environment)
+- **No APK/AAB binary**: no JDK/Android SDK/Android Studio here. Build with Android Studio or
+  the GitHub Actions workflow, then install.
+- **No physical Android/iOS device**: no real Google sign-in sheet, FCM delivery, notification
+  permission/reminders, back gesture, safe-area, performance or over-the-top update test.
+- **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
+  to produce a build. Its steps mirror the manual CLI steps.
+- iOS sync/build requires macOS/Xcode; `cap sync` here hit an EPERM on iOS SPM symlinks
+  (OneDrive/symlink issue) while Android synced successfully. On a Mac, or with the project
+  outside OneDrive, run `npm run sync:ios`.
+
+### Real-device test checklist (after building)
+1. Install the debug/release APK; check app name/icon/splash. Email sign-in; start a quick solo
+   match; background it and return — same screen/seat/match. Force-stop and reopen — resume.
+   Background past the grace and return — expected `gameLost`/menu (or a result if the match ended).
+2. Google sign-in (native sheet); confirm account, matchmaking, and that no web popup appears.
+3. Enable notifications; allow the permission. Trigger a live alert (a friend presses Ready,
+   sends a trade offer, proposes a pact, or a pact breaks). Confirm the tap opens the right
+   match/result. Toggle off/on; confirm token unregistration/registration. Test reminder timing
+   (temporarily lower the 1/3/7-day offsets for a smoke test) and confirm no night alerts and
+   at most 3 pending reminders.
+4. Custom match: create/join code, both Ready, one surrenders/leaves; winner sees the result.
+   Then install the next build over the top; confirm data/settings preserved, versionCode bump,
+   and the new icon (reboot/clear launcher cache if the icon lags).
+5. Notched/folded devices: safe areas, full-screen, back gesture (off-match exits, in-match
+   blocked), offline/cold-start behavior, Render cold start delay.
+Record: device/model, OS/build, app version, pass/fail, screenshots, and any error codes
+(Google `DEVELOPER_ERROR`, FCM `messaging/registration-error`, etc.).
+
+---
+
+## 8. Troubleshooting
+
+- **Google `DEVELOPER_ERROR` / sign-in loop:** package name or SHA-1/SHA-256 mismatch, wrong
+  Web vs Android OAuth client, Firebase Auth Google not enabled, or `serverClientId` not
+  rebuilt. Re-check §2 and rerun `npm run sync`.
+- **No FCM notifications:** missing `google-services.json`/wrong package; notifications blocked
+  in OS settings or Android 13+ permission denied; no `FIREBASE_SERVICE_ACCOUNT` on Render so
+  the server cannot send; token not registered (check `registerPush`/server logs). Test with a
+  second device/account and a manual server push if possible.
+- **Local reminders don't appear:** permission denied, battery optimization/force-stopped app,
+  missing `ic_stat_notify` (added), or the reminders were cancelled because the app returned.
+  For a smoke test, temporarily shorten the offsets in `mobile/src/mobile-bridge.js`, rebuild.
+- **Release build fails:** missing/incorrect `android/keystore.properties` (path `storeFile`,
+  passwords, alias), missing keystore, or an unsigned release task. Check the Gradle log; ensure
+  `versionCode` is bumped for updates.
+- **App update / icon:** install over the top with the same package and signing key; bump
+  versionCode. If the icon lags, reboot/clear launcher cache or re-add the shortcut. Play:
+  upload an AAB, use Play App Signing, and meet the target API level requirements.
+- **Sync issues on Windows/OneDrive:** keep the project outside OneDrive if `cap sync`/Gradle
+  hits EPERM or symlink errors; use `npm.cmd` if npm scripts are blocked by execution policy.
+- **Render cold start:** expect the first connection to be slow; keep warm with a ping or paid
+  plan; see §6.
+
+---
+
+## 9. Security / secrets
+
+- Never commit `FIREBASE_SERVICE_ACCOUNT`, `google-services.json`, keystores, `keystore.properties`,
+  or passwords. `mobile/android/.gitignore` covers keystores, `keystore.properties` and
+  `google-services.json`; the service account lives only in Render's environment.
+- Use Play App Signing and keep the upload keystore backed up offline; rotate it if leaked.
+- Before sharing the repo, verify no secrets are tracked:
+  `git grep -n -E "BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|FIREBASE_SERVICE_ACCOUNT|client_secret"`,
+  and check `git status` for keystore/JSON files.
+- The repo contains no service-account key or keystore in this workspace.
+
+---
+
+## 10. Rebuilding / regenerating assets
+
+```
+cd mobile
+npm ci
+node tools/fetch-vendor.js          # only when vendoring versions change
+node tools/build-mobile.js          # rebuild mobile/www from root index.html
+node tools/make-android-icons.js    # regenerate Android launcher/notification icons
+node tools/make-ios-assets.js       # regenerate iOS icon/splash (needs Python+PIL)
+npx cap sync android               # or: npm run sync:android
+```
+
+The web build does not modify the root `index.html` or the website. After changing the website,
+publish it to Firebase Hosting and Netlify as usual, and rebuild/ship a new app version to carry
+the bundled web changes into the native app.

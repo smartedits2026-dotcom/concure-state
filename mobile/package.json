@@ -1,0 +1,29 @@
+{
+  "name": "state-conquest-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "State Conquest native app (Capacitor) - Android and iOS",
+  "scripts": {
+    "build:web": "node tools/build-mobile.js",
+    "sync": "npm run build:web && cap sync",
+    "sync:android": "npm run build:web && cap sync android",
+    "sync:ios": "npm run build:web && cap sync ios",
+    "android": "npm run build:web && cap open android",
+    "ios": "npm run build:web && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.1",
+    "@capacitor/preferences": "^9.0.3",
+    "@capacitor/push-notifications": "^9.0.3",
+    "@capacitor/splash-screen": "^9.0.3",
+    "@capacitor/status-bar": "^9.0.4",
+    "@capawesome/capacitor-google-sign-in": "^9.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1"
+  }
+}
