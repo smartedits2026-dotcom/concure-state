@@ -372,15 +372,12 @@ the bundled web changes into the native app.
 
 ## Appendix — GitHub Actions workflow (`android-build.yml`)
 
-The working copy contains `.github/workflows/android-build.yml`. Pushing changes under
-`.github/workflows/` is blocked by GitHub when the token lacks the `workflow` scope
-(`refusing to allow a Personal Access Token to create or update workflow ... without workflow
-scope`). That is a token permission issue, not a project error. To get the workflow into the
-remote, either:
-
-- add the file through the GitHub web UI (Add file → Create new file → path
-  `.github/workflows/android-build.yml`, paste the YAML below), or
-- use a fine-grained/classic PAT with the `workflow` scope (and repo contents write) and push.
+The active `.github/workflows/android-build.yml` is not in the remote because this environment's
+Git token cannot push workflow files (no `workflow` scope). A reference copy is committed at
+`mobile/tools/android-build.yml`, and the full YAML is below. To activate it, add the file
+through the GitHub web UI (Add file → Create new file → path
+`.github/workflows/android-build.yml`, paste the YAML below), or use a fine-grained/classic PAT
+with the `workflow` scope (and repo contents write) and push.
 
 YAML:
 
