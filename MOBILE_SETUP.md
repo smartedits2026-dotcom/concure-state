@@ -344,3 +344,136 @@ npx cap sync android               # or: npm run sync:android
 The web build does not modify the root `index.html` or the website. After changing the website,
 publish it to Firebase Hosting and Netlify as usual, and rebuild/ship a new app version to carry
 the bundled web changes into the native app.
+
+---
+
+## Appendix — GitHub Actions workflow (`android-build.yml`)
+
+The working copy contains `.github/workflows/android-build.yml`. Pushing changes under
+`.github/workflows/` is blocked by GitHub when the token lacks the `workflow` scope
+(`refusing to allow a Personal Access Token to create or update workflow ... without workflow
+scope`). That is a token permission issue, not a project error. To get the workflow into the
+remote, either:
+
+- add the file through the GitHub web UI (Add file → Create new file → path
+  `.github/workflows/android-build.yml`, paste the YAML below), or
+- use a fine-grained/classic PAT with the `workflow` scope (and repo contents write) and push.
+
+YAML:
+
+```yaml
+name: Android build
+
+# Builds the Capacitor Android app. The debug APK is always produced; the signed
+# release AAB is produced when the signing secrets are configured.
+# Required repo secrets for a signed release:
+#   ANDROID_KEYSTORE_BASE64     base64 of the upload keystore (.keystore/.jks)
+#   ANDROID_KEYSTORE_PASSWORD   keystore password
+#   ANDROID_KEY_ALIAS           key alias
+#   ANDROID_KEY_PASSWORD        key password
+# Optional (needed for FCM / Google Sign-In at runtime):
+#   GOOGLE_SERVICES_JSON        base64 of Firebase google-services.json
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - 'index.html'
+      - 'server/**'
+      - '.github/workflows/android-build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm install --no-audit --no-fund
+
+      - name: Server resume tests
+        working-directory: server
+        run: npm run test:resume
+
+      - name: Install app dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build web bundle (vendored libs, no CDN)
+        working-directory: mobile
+        run: npm run build:web
+
+      - name: Write google-services.json (optional)
+        working-directory: mobile
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 -d > android/app/google-services.json
+          else
+            echo "No google-services.json secret; FCM/Google Sign-In will not work in this build."
+          fi
+
+      - name: Capacitor sync (Android)
+        working-directory: mobile
+        run: npx cap sync android
+
+      - name: Prepare release signing (if secrets provided)
+        id: signing
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            printf 'storeFile=app/release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" > android/keystore.properties
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No keystore secret; skipping the signed release AAB."
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build debug APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Build release AAB (signed, if keystore secret)
+        if: steps.signing.outputs.has_keystore == 'true'
+        working-directory: mobile/android
+        run: ./gradlew bundleRelease --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-conquest-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+
+      - name: Upload release AAB
+        if: steps.signing.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: state-conquest-release-aab
+          path: mobile/android/app/build/outputs/bundle/release/*.aab
+```
