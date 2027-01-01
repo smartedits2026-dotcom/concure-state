@@ -14,10 +14,10 @@ from it. Server changes are live on Render automatically from GitHub.
 
 ## Quick start
 
-1. Install `mobile/dist\StateConquest-release-v3.apk` over any v1/v2/debug install (same package
-   and upload key, versionCode 3) — no uninstall, data preserved. v3 includes the Firebase
-   Android config, the Web OAuth client, and the fixed Google bridge call (`clientId`), so
-   Google sign-in should work. Email login also works.
+1. Install `mobile/dist\StateConquest-release-v4.apk` over any v1/v2/v3/debug install (same package
+   and upload key, versionCode 4) — no uninstall, data preserved. v4 fixes the resume/auth
+   ordering and asks for notification permission once per install. Google sign-in is configured.
+   Email login also works.
 2. If you change Firebase config or need a new build: place a fresh `google-services.json` at
    `mobile/android/app/google-services.json`, ensure the Web client id in
    `mobile/capacitor.config.json`, bump `versionCode` in `mobile/android/app/build.gradle`, then
@@ -68,7 +68,9 @@ JSON for package `com.stateconquest.app`; its certificate hash matches the relea
 (SHA-1 `95:81:43:DA:84:87:A0:94:01:0E:89:3B:39:A1:6B:AC:0B:05:E6:E3`). The bridge calls
 `GoogleSignIn.initialize({ clientId: GOOGLE_ID })` — the plugin's option is `clientId` on all
 platforms; v2 passed `serverClientId`, which Android rejected with "clientId must be provided."
-The repo does not commit `google-services.json` (gitignored); for a rebuild after changing
+v4 also re-sends the Firebase ID token before `resumeGame` (fixing the "session expired" race)
+and requests notification permission once per install. The repo does not
+commit `google-services.json` (gitignored); for a rebuild after changing
 config, place a fresh JSON there and bump versionCode. Email login always works. Server-sent
 FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
 
@@ -300,9 +302,17 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
   project upload key (cert SHA-256 `05:74:4E:56:…:15:88:50`). Use this for installation and
   in-place updates.
 - `mobile/dist\StateConquest-release-v1.aab` — 9,395,462 bytes, same upload key; for Play.
+- `mobile/dist\StateConquest-release-v4.apk` — 8,526,075 bytes, versionCode 4, versionName
+  1.0.3, signed with the upload key; includes the Google/Firebase config, the fixed bridge
+  (`clientId`), the resume/auth ordering fix and a one-time notification permission prompt.
+  Install over v3 (same key) with no uninstall.
+- `mobile/dist\StateConquest-release-v4.aab` — 9,395,888 bytes, same key/config; for Play.
+- v4 hashes: APK `3CC6C1089B48DFD86F0CFE88EDC4565EB6DA9859E3907ADD125336A2497B2EB6`,
+  AAB `86552A140262DA9AB4355B4EA7B7232A748843A816DA17995E15BCE76457ABEB`.
 - `mobile/dist\StateConquest-release-v3.apk` — 8,526,075 bytes, versionCode 3, versionName
   1.0.2, signed with the upload key; built with the provided `google-services.json` and the
-  fixed Google bridge (`clientId`). Install over v2 (same key) with no uninstall.
+  fixed Google bridge (`clientId`). Its resume could still race (resumeGame before the id
+  token) and re-prompted notification permissions. Kept for reference only; use v4.
 - `mobile/dist\StateConquest-release-v3.aab` — 9,395,896 bytes, same key/config; for Play.
 - v3 hashes: APK `34F721A6BFA93ABEA2245AC323D7E8353B94F91CF3CC909A5D72A25DE94D450E`,
   AAB `AEE17625C0288021C552B3973B01CA3B85702C21629FEA1150B3B8D2F51447C5`.
@@ -322,10 +332,10 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
 
 ### Not verified (cannot be in this environment)
 - **No physical Android/iOS device run**: the APK/AAB are built and signature-verified, but
-  not installed on hardware. The v3 build includes the Google/Firebase config and the fixed
-  bridge call, but the real Google sign-in sheet, FCM delivery, notification
-  permission/reminders, back gesture, safe-area, performance or over-the-top update test still
-  need a device.
+  not installed on hardware. The v4 build includes the Google/Firebase config, the fixed
+  resume/auth ordering and the one-time permission prompt, but the real Google sign-in sheet,
+  FCM delivery, notification permission/reminders, back gesture, safe-area, performance or
+  over-the-top update test still need a device.
 - **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
   to produce a build. Its steps mirror the manual CLI steps. This token cannot push
   `.github/workflows/`; add the YAML via the web UI or use a token with the `workflow` scope.

@@ -1610,14 +1610,27 @@ document.getElementById("signOutBtn").onclick = () => { if (auth) auth.signOut()
 // The server verifies it with Firebase Admin before it will write any results
 // for this player; with no signed-in user the socket has no identity.
 function sendSocketAuth() {
-  if (!socket) return;
-  if (auth && auth.currentUser) {
-    auth.currentUser.getIdToken()
-      .then((token) => socket.emit("auth", { idToken: token }))
-      .catch(() => socket.emit("auth", { idToken: null }));
-  } else {
-    socket.emit("auth", { idToken: null });
-  }
+  return new Promise((resolve) => {
+    if (!socket) { resolve(); return; }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { socket.off("authResult", onAuthResult); } catch (e) {}
+      clearTimeout(safetyTimer);
+      resolve();
+    };
+    const onAuthResult = () => finish();
+    const safetyTimer = setTimeout(finish, 1500);
+    try { socket.on("authResult", onAuthResult); } catch (e) {}
+    if (auth && auth.currentUser) {
+      auth.currentUser.getIdToken()
+        .then((token) => { if (socket) socket.emit("auth", { idToken: token }); })
+        .catch(() => { if (socket) socket.emit("auth", { idToken: null }); });
+    } else {
+      socket.emit("auth", { idToken: null });
+    }
+  });
 }
 let profileRef = null;
 if (socket) socket.on("connect", () => sendSocketAuth());
@@ -2420,10 +2433,13 @@ socket.on("reconnecting", (n) => {
 socket.on("reconnect", (attemptNumber) => {
   try {
     setReconnecting(false);
-    // Re-auth (id token) then ask the server to resume our last match
-    if (typeof sendSocketAuth === "function") sendSocketAuth();
-    if (roomId && socket) socket.emit("resumeGame", { roomId });
-    flashNote("Reconnected — resuming your match…");
+    // Re-auth (id token) first, THEN ask the server to resume our last match,
+    // so socket.uid is set before resumeGame runs (otherwise "session expired").
+    (async () => {
+      try { if (typeof sendSocketAuth === "function") await sendSocketAuth(); } catch (e) {}
+      if (roomId && socket) socket.emit("resumeGame", { roomId });
+      flashNote("Reconnected — resuming your match…");
+    })();
   } catch (e) { logClientError("reconnect", e); }
 });
 } // end if (socket)

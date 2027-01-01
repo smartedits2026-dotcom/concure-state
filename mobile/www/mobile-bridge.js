@@ -15,6 +15,7 @@
 
   const SESSION_KEY = "sc_session";
   const NOTIF_KEY = "sc_notifications_enabled";
+  const PROMPT_KEY = "sc_notif_prompted";
   const GOOGLE_ID = window.__SC_GOOGLE_CLIENT_ID__ || "";
   const $ = (id) => document.getElementById(id);
 
@@ -133,8 +134,10 @@
   }
   async function setEnabled(v) {
     if (v) {
-      if (!(await requestPermissions())) {
-        toast("Notifications are blocked. Allow them in your phone settings, then come back here.");
+      // Permission is requested once at first launch (see init); the toggle only
+      // reads the OS state so it never re-prompts on every switch.
+      if (!(await permissionsGranted())) {
+        toast("Notifications are blocked. Allow them in your phone settings (Notifications > State Conquest), then turn alerts on here.");
         return false;
       }
       await setNotifEnabledValue(true);
@@ -190,6 +193,7 @@
     App.addListener("resume", async () => {
       await cancelReminders();
       const rid = currentRoomId();
+      if (typeof sendSocketAuth === "function") { try { await sendSocketAuth(); } catch (e) {} }
       if (rid) {
         if (typeof socket === "undefined" || !socket) return;
         if (!socket.connected) socket.connect();
@@ -209,7 +213,8 @@
   // ---------------------------------------------------------------- socket wiring
   if (typeof socket !== "undefined" && socket) {
     socket.on("connect", () => {
-      setTimeout(() => {
+      setTimeout(async () => {
+        if (typeof sendSocketAuth === "function") { try { await sendSocketAuth(); } catch (e) {} }
         if (currentRoomId()) return;
         const s = readSession();
         if (s && s.roomId) resumeRoom(s.roomId);
@@ -232,6 +237,16 @@
   // ---------------------------------------------------------------- init
   function init() {
     buildSettingsUi();
+    // Ask for notification permission exactly once per install, on first launch.
+    (async () => {
+      try {
+        const prompted = await Preferences.get({ key: PROMPT_KEY });
+        if (prompted.value !== "1") {
+          await requestPermissions();
+          await Preferences.set({ key: PROMPT_KEY, value: "1" });
+        }
+      } catch (e) {}
+    })();
     if (typeof PushNotifications !== "undefined" && PushNotifications) {
       PushNotifications.addListener("registrationError", (e) => { console.warn("[sc] push registration:", e); });
     }
