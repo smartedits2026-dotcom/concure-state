@@ -39,7 +39,7 @@
   const googleBtn = $("googleBtn");
   let googleInitPromise = null;
   function ensureGoogleInit() {
-    if (!googleInitPromise) googleInitPromise = GoogleSignIn.initialize({ serverClientId: GOOGLE_ID });
+    if (!googleInitPromise) googleInitPromise = GoogleSignIn.initialize({ clientId: GOOGLE_ID });
     return googleInitPromise;
   }
   if (googleBtn && GoogleSignIn) {
