@@ -302,11 +302,11 @@ FCM still needs `FIREBASE_SERVICE_ACCOUNT` on Render; local reminders do not.
   project upload key (cert SHA-256 `05:74:4E:56:…:15:88:50`). Use this for installation and
   in-place updates.
 - `mobile/dist\StateConquest-release-v1.aab` — 9,395,462 bytes, same upload key; for Play.
-- `mobile/dist\StateConquest-release-v4.apk` — 8,526,075 bytes, versionCode 4, versionName
+- `mobile/dist\StateConquest-release-v4.apk` — 8,526,539 bytes, versionCode 4, versionName
   1.0.3, signed with the upload key; includes the Google/Firebase config, the fixed bridge
   (`clientId`), the resume/auth ordering fix and a one-time notification permission prompt.
   Install over v3 (same key) with no uninstall.
-- `mobile/dist\StateConquest-release-v4.aab` — 9,395,888 bytes, same key/config; for Play.
+- `mobile/dist\StateConquest-release-v4.aab` — 9,396,353 bytes, same key/config; for Play.
 - v4 hashes: APK `3CC6C1089B48DFD86F0CFE88EDC4565EB6DA9859E3907ADD125336A2497B2EB6`,
   AAB `86552A140262DA9AB4355B4EA7B7232A748843A816DA17995E15BCE76457ABEB`.
 - `mobile/dist\StateConquest-release-v3.apk` — 8,526,075 bytes, versionCode 3, versionName
