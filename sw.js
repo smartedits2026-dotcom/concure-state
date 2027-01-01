@@ -1,7 +1,7 @@
-// State Conquest service worker (v10 cache).
+// State Conquest service worker (v11 cache).
 // Versioned cache so an update never serves a stale old version.
 // On activate it claims all clients and deletes every older cache.
-const CACHE_NAME = "sc-v10";
+const CACHE_NAME = "sc-v11";
 const ASSETS = [
   "/",
   "/index.html",
@@ -31,6 +31,11 @@ self.addEventListener("activate", (event) => {
       keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
     )).then(() => self.clients.claim())
   );
+});
+
+// Allow the page to tell a waiting worker to activate now (instant auto-update).
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
 });
 
 // Fetch: network-first for the HTML page (always latest), cache-first for

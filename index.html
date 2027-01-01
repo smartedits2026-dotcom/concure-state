@@ -9,6 +9,8 @@
 <link rel="icon" href="icon-192.png" />
 <link rel="apple-touch-icon" href="icon-192.png" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="State Conquest" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -774,9 +776,25 @@ window.returnToMenu = function returnToMenu() {
 (function () {
   // Register the service worker (never serves stale HTML thanks to network-first)
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch(function (e) {
+    var swReg = null;
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(function (r) {
+      swReg = r;
+      // If a newer worker is waiting, activate it immediately so the next open is instant.
+      if (r.waiting) r.waiting.postMessage({ type: "SKIP_WAITING" });
+    }).catch(function (e) {
       console.warn("[pwa] SW registration failed:", e);
     });
+    // Pick up new versions automatically: when the app returns to the foreground,
+    // on load, and every 5 minutes, ask the SW to check for a new deploy.
+    function checkForUpdate() {
+      if (!swReg) return;
+      swReg.update().catch(function () {});
+    }
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") checkForUpdate();
+    });
+    window.addEventListener("load", checkForUpdate);
+    setInterval(checkForUpdate, 5 * 60 * 1000);
   }
 
   // Install App button (Chrome/Edge Android+Desktop via beforeinstallprompt)
