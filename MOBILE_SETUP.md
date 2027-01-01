@@ -1,9 +1,11 @@
 # State Conquest — Native Android/iOS App: Setup, Build, Signing, Test Report
 
-**Status (1 Jan 2027):** The Capacitor 9 project in `mobile/` is complete. This environment has
-no JDK / Android SDK / Android Studio and no Apple toolchain, so **no APK/AAB binary and no
-real-device run were produced here**. The project builds with Android Studio or the included
-GitHub Actions workflow. The live server is deployed and reports **v10**:
+**Status (1 Jan 2027):** The Capacitor 9 project in `mobile/` is complete, and Android builds
+have been produced in this environment: a debug APK and a signed release APK/AAB are in
+`mobile/dist/` (details in §7). This environment has no physical Android/iOS device and no
+Apple toolchain, so **no real-device run and no iOS build** were produced here. The project
+builds with Android Studio, the CLI, or the included GitHub Actions workflow. The live server
+is deployed and reports **v10**:
 
 `https://concure-state.onrender.com/version`
 
@@ -35,7 +37,10 @@ from it. Server changes are live on Render automatically from GitHub.
 - `mobile/android/`, `mobile/ios/` — native projects (Capacitor 9).
 - `server/server.js` — session resume by uid, 2-minute disconnect grace, FCM hooks, 2-minute
   retention of finished results; `server/resume-test.js` is a regression test.
-- `.github/workflows/android-build.yml` — builds a debug APK and, with secrets, a signed release AAB.
+- `.github/workflows/android-build.yml` (active path; see note below) — builds a debug APK and,
+  with secrets, a signed release AAB. A reference copy is in `mobile/tools/android-build.yml`.
+  This environment's Git token cannot push `.github/workflows/` (no `workflow` scope), so the
+  active file was kept as a reference; add it via the GitHub web UI or a token with that scope.
 - `MOBILE_SETUP.md` (this file), `SETUP_GUIDE.md` (deployment/history/rules, updated for the
   current client-side history setup).
 
@@ -171,6 +176,10 @@ message, and FCM cannot send. The app still runs fully.
 
 ## 4. Updates, icons, and "no reinstall"
 
+- A signed release APK/AAB for versionCode 1 is already in `mobile/dist/` (see §7). For the next
+  update, bump `versionCode`/`versionName` and rebuild with the same upload key
+  (`mobile/android/app/release.keystore` + `keystore.properties`, or CI secrets), then install
+  over the top. The debug APK is not an update base for the release build.
 - **Server changes** deploy from GitHub → Render automatically and need no app update. The
   website (Firebase Hosting/Netlify) is published separately; the mobile app talks to the same
   Render URL.
@@ -260,13 +269,27 @@ message, and FCM cannot send. The app still runs fully.
   for the 1024 icon/2732 splash; mipmap diffs < 1 from resizing).
 - `server/resume-test.js` is wired as `npm run test:resume` and runs in the Android build workflow.
 
+### Builds produced in this environment
+- `mobile/dist\StateConquest-debug-v1.apk` — 13,965,257 bytes, versionCode 1, signed with the
+  Android debug key (cert SHA-256 `159bccc7…24`). Quick testing only.
+- `mobile/dist\StateConquest-release-v1.apk` — 8,522,611 bytes, versionCode 1, signed with the
+  project upload key (cert SHA-256 `05:74:4E:56:…:15:88:50`). Use this for installation and
+  in-place updates.
+- `mobile/dist\StateConquest-release-v1.aab` — 9,395,462 bytes, same upload key; for Play.
+- Hashes and install steps: `mobile/dist/README.txt`.
+- The release upload key is generated and stored at `mobile/android/app/release.keystore`, with
+  credentials in `mobile/android/keystore.properties` (both gitignored). Back them up offline;
+  without them you cannot build new updates signed with the same key. The debug APK uses a
+  different certificate, so uninstall a debug install before installing the release build.
+- Built with Android SDK 37.2 / Build-Tools 37, JDK 21, Gradle 9.8.2, AGP 9.4.1.
+
 ### Not verified (cannot be in this environment)
-- **No APK/AAB binary**: no JDK/Android SDK/Android Studio here. Build with Android Studio or
-  the GitHub Actions workflow, then install.
-- **No physical Android/iOS device**: no real Google sign-in sheet, FCM delivery, notification
+- **No physical Android/iOS device run**: the APK/AAB are built and signature-verified, but
+  not installed on hardware. No real Google sign-in sheet, FCM delivery, notification
   permission/reminders, back gesture, safe-area, performance or over-the-top update test.
 - **GitHub Actions not executed** from here (no run triggered); the workflow is the first place
-  to produce a build. Its steps mirror the manual CLI steps.
+  to produce a build. Its steps mirror the manual CLI steps. This token cannot push
+  `.github/workflows/`; add the YAML via the web UI or use a token with the `workflow` scope.
 - iOS sync/build requires macOS/Xcode; `cap sync` here hit an EPERM on iOS SPM symlinks
   (OneDrive/symlink issue) while Android synced successfully. On a Mac, or with the project
   outside OneDrive, run `npm run sync:ios`.
