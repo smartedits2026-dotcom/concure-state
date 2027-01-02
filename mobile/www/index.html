@@ -625,6 +625,9 @@
   .sc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; }
   .sc-item { padding:14px; border-radius:14px; background:rgba(255,255,255,.055); border:1px solid rgba(255,255,255,.1); text-align:center; }
   .sc-item .ic { font-size:34px; line-height:1.1; }
+  .sc-item .shop-ic { font-size:0; display:flex; align-items:center; justify-content:center; }
+  .sc-item .shop-ic svg { width:44px; height:30px; display:block; }
+  .sc-item .shop-sub { display:block; color:#ffd44d; font-size:13px; margin-top:2px; }
   .sc-item b { display:block; margin:6px 0 2px; color:#fff; font-size:15px; }
   .sc-item span { color:#aebcf5; font-size:12px; }
   .sc-item button { margin-top:10px; width:100%; min-height:44px; padding:9px 10px; font-size:12px; border-radius:10px; border:1px solid rgba(255,212,77,.4);
@@ -853,7 +856,7 @@
   @media (max-width: 820px) and (orientation: portrait) {
     #modePickerStage {
       padding:calc(18px + env(safe-area-inset-top)) 16px calc(18px + env(safe-area-inset-bottom));
-      justify-content:flex-start; gap:16px;
+      justify-content:flex-start; gap:16px; overflow-y:auto;
     }
     .mp-back {
       position:static; width:84px; height:44px; padding:0;
@@ -895,6 +898,17 @@
       width:100%; max-width:none; min-height:66px; height:66px;
       margin-top:auto; font-size:24px;
     }
+  }
+
+  @media (max-width: 820px) and (orientation: portrait) and (max-height: 820px) {
+    #modePickerStage { padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
+    #modePickerStage > h1.mp-title-mobile { font-size:20px; }
+    .mp-cards { gap:10px; }
+    .mp-card { flex-basis:112px; height:112px; }
+    .mp-card b { font-size:22px; margin-bottom:6px; }
+    .mp-card span { font-size:13px; }
+    .mp-summary { display:none; }
+    .mp-enter { min-height:56px; height:56px; margin-top:10px; font-size:20px; }
   }
 </style>
 </head>
@@ -1137,7 +1151,7 @@ function logClientError(where, err) {
   try { console.error("State Conquest client error [" + where + "]:", err); } catch (_) {}
   const msgEl = document.getElementById("clientErrorMsg");
   if (msgEl) {
-    msgEl.textContent = "Something went wrong (" + where + "). You can return to the menu and start a new match.";
+    msgEl.textContent = "Something went wrong (" + where + "). Please reload the app.";
     msgEl.style.display = "block";
   }
   const btn = document.getElementById("clientErrorReturnBtn");
@@ -4838,7 +4852,7 @@ function releaseMyStates(st) {
   retBtn.style.border = "1px solid rgba(255,255,255,.3)";
   retBtn.style.color = "#fff";
   document.body.appendChild(retBtn);
-  retBtn.onclick = () => { returnToMenu(); flashNote("Returned to menu."); };
+  retBtn.onclick = () => { returnToMenu(); flashNote("Match abandoned."); };
 
   // Reconnecting overlay shown while Socket.IO reconnects
   const reconBox = document.createElement("div");
@@ -6817,6 +6831,22 @@ function releaseMyStates(st) {
     if (id.indexOf("arrow:") === 0) return "➡️";
     return "✨";
   }
+  function flagSvg(color) {
+    var map = { red:"#e8402a", blue:"#2fb4ff", green:"#33c978", yellow:"#ffc21f", purple:"#b26bff", white:"#ffffff" };
+    var c = map[color] || "#e8402a";
+    return '<svg viewBox="0 0 48 32" width="44" height="30" aria-hidden="true"><path d="M6 3v26" stroke="#c9d1e0" stroke-width="3" stroke-linecap="round"/><path d="M8 4h26l-6 6 6 6H8z" fill="' + c + '" stroke="rgba(0,0,0,.35)" stroke-width="1"/></svg>';
+  }
+  function capSvg(tier) {
+    var map = { 1:"#ffd44d", 2:"#c9d1e0", 3:"#b26bff" };
+    var c = map[tier] || map[1];
+    return '<svg viewBox="0 0 48 32" width="44" height="30" aria-hidden="true"><path d="M9 25h30M13 25v-7l11-8 11 8v7" fill="none" stroke="' + c + '" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/><path d="M21 10h6M24 7v3" stroke="' + c + '" stroke-width="3" stroke-linecap="round"/></svg>';
+  }
+  function arrowSvg(tier) {
+    var map = { 1:"#2fb4ff", 2:"#33c978", 3:"#ff9d00" };
+    var c = map[tier] || map[1];
+    var w = 3 + tier;
+    return '<svg viewBox="0 0 48 32" width="44" height="30" aria-hidden="true"><path d="M6 16h30M24 8l10 8-10 8" fill="none" stroke="' + c + '" stroke-width="' + w + '" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
   function itemOwned(id) { return !!(profile && profile.items && profile.items.indexOf(id) !== -1); }
   function itemById(id) { return (profile && profile.catalog && profile.catalog[id]) || null; }
   function openShop() {
@@ -6839,9 +6869,26 @@ function releaseMyStates(st) {
             var locked = "";
             if (!owned && it.id === "trophy" && Number(profile.realWins || 0) < 25) locked = "Needs 25 real-player wins";
             if (!owned && it.id === "castle" && Number(profile.level || 0) < 10) locked = "Unlocks at level 10";
+            var iconHtml = itemIcon(it.id);
+            var sub = "";
+            if (it.category === "Flag colours") {
+              var col = String(it.id).split(":")[1] || "";
+              iconHtml = flagSvg(col);
+              sub = col.charAt(0).toUpperCase() + col.slice(1);
+            } else if (it.category === "Capital icons") {
+              var tier = Number(String(it.id).split(":")[1]) || 1;
+              iconHtml = capSvg(tier);
+              sub = "Tier " + tier;
+            } else if (it.category === "Attack arrows") {
+              var atier = Number(String(it.id).split(":")[1]) || 1;
+              iconHtml = arrowSvg(atier);
+              sub = "Tier " + atier;
+            }
             var d = document.createElement("div");
             d.className = "sc-item";
-            d.innerHTML = '<div class="ic">' + itemIcon(it.id) + '</div><b>' + esc(it.name) + '</b><span>' + esc(it.desc || "") + '</span>' +
+            d.innerHTML = '<div class="ic shop-ic">' + iconHtml + '</div><b>' + esc(it.name) + '</b>' +
+              (sub ? '<span class="shop-sub">' + esc(sub) + '</span>' : '') +
+              '<span class="shop-desc">' + esc(it.desc || "") + '</span>' +
               '<button ' + (owned || locked ? "disabled" : "") + '>' + (owned ? "Owned" : locked ? locked : (it.price ? "Buy: " + fmt(it.price) : "Free")) + '</button>';
             d.querySelector("button").addEventListener("click", function () {
               if (owned) {

@@ -1,7 +1,7 @@
 // State Conquest service worker (v12 cache).
 // Versioned cache so an update never serves a stale old version.
 // On activate it claims all clients and deletes every older cache.
-const CACHE_NAME = "sc-v14";
+const CACHE_NAME = "sc-v15";
 const ASSETS = [
   "/",
   "/index.html",

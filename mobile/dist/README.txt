@@ -1,7 +1,7 @@
 State Conquest — Android build outputs
 =====================================
 
-Recommended (latest): StateConquest-release-v7.apk / .aab
+Recommended (latest): StateConquest-release-v8.apk / .aab
   versionCode 6, versionName 1.0.5
   Built with google-services.json, the fixed Google bridge call (clientId), resume sends the
   Firebase ID token with the resume request, and the alert toggle/button is removed:
@@ -104,3 +104,16 @@ APK SHA-256 D5115A08A6B501F3FF880FE14F826146135FAC38C30E3660FA84BB37B7885B82
 AAB SHA-256 6A7E214EBD009D1C64A9BEF1D8C6A60E2FF539E5C332CC1EA48A69675139AEE6
 Install over v6 (same package + signing key, higher versionCode) - data preserved. Uninstall any debug build first (different certificate).
 For Play, upload the .aab (Play App Signing re-signs); the APK is for direct/sideload install.
+
+Latest build - v8 (fixes: shop flag colour names + real icon art, one-flag ownership, mobile picker button fit, removed return-to-menu message)
+---------------------------------------------------------------------------------------------
+Files: StateConquest-release-v8.apk (8,677,139 bytes) and StateConquest-release-v8.aab (9,546,972 bytes)
+versionCode 8, versionName 1.0.7
+Server: default/normalized profiles now start with one flag; existing profiles keep their chosen flag only (one-time migration).
+Shop: flags show their colour name under a coloured flag; capital icons and attack arrows show tier icons.
+Mobile: ENTER BATTLE stays visible on short screens (compact picker + scrollable).
+Error text no longer mentions returning to the menu.
+Signed with the project upload key (cert SHA-256 05:74:4E:56:05:0D:C6:5F:19:53:4C:F1:39:F4:73:D9:A1:CC:66:DE:55:7F:8A:DC:D8:EB:A4:31:E3:15:88:50).
+APK SHA-256 ED52F88C5470B2B0ABF0E0D31206FD2B2E7836BC04D410149A2A3C7CA9C264C6
+AAB SHA-256 86428103529B2EA6AE61618B3271ED5C133DB71C5EF79A04D4737D0A3B790367
+Install over v7 (same package + signing key, higher versionCode) - data preserved.

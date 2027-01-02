@@ -837,7 +837,7 @@ function defaultProfile(uid) {
     xp: 0,
     level: 1,
     trophies: 500,
-    items: [CLOCK_STYLE, SHIELD_ITEM, "flag:red"].concat(FLAG_COLORS.map((c) => "flag:" + c)),
+    items: [CLOCK_STYLE, SHIELD_ITEM, "flag:red"],
     purchases: {},
     historyByMatch: {},
     history: [],
@@ -890,6 +890,13 @@ function normalizeProfile(cur, uid) {
   if (!out.lastMatchIds || typeof out.lastMatchIds !== "object" || Array.isArray(out.lastMatchIds)) out.lastMatchIds = {};
   if (!Array.isArray(out.history)) out.history = [];
   if (!out.selectedFlag || !out.items.includes(out.selectedFlag)) out.selectedFlag = out.items.includes("flag:red") ? "flag:red" : out.items[0];
+  if (!out.flagsV2) {
+    var keepFlag = (typeof out.selectedFlag === "string" && /^flag:[a-z0-9]+$/.test(out.selectedFlag)) ? out.selectedFlag : "flag:red";
+    out.items = out.items.filter((id) => id.indexOf("flag:") !== 0 || id === keepFlag);
+    if (!out.items.includes(keepFlag)) out.items.push(keepFlag);
+    out.selectedFlag = keepFlag;
+    out.flagsV2 = true;
+  }
   if (typeof out.selectedShield !== "boolean") out.selectedShield = out.items.includes(SHIELD_ITEM);
   if (!out.selectedCapital || !out.items.includes(out.selectedCapital)) out.selectedCapital = out.items.includes("cap:1") ? "cap:1" : null;
   if (!out.selectedArrow || !out.items.includes(out.selectedArrow)) out.selectedArrow = out.items.includes("arrow:1") ? "arrow:1" : null;
