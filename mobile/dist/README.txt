@@ -1,7 +1,7 @@
 State Conquest — Android build outputs
 =====================================
 
-Recommended: StateConquest-release-v6.apk / .aab
+Recommended (latest): StateConquest-release-v7.apk / .aab
   versionCode 6, versionName 1.0.5
   Built with google-services.json, the fixed Google bridge call (clientId), resume sends the
   Firebase ID token with the resume request, and the alert toggle/button is removed:
@@ -94,3 +94,13 @@ google-services.json
 -------------------
 Keep it at mobile/android/app/google-services.json for rebuilds. It is gitignored and should
 not be committed. If you regenerate it, bump versionCode and rebuild.
+Latest build - v7 (replaces v6 as the recommended download)
+-------------------------------------------------------------
+Files: StateConquest-release-v7.apk (8,676,579 bytes) and StateConquest-release-v7.aab (9,546,406 bytes)
+versionCode 7, versionName 1.0.6
+Includes: Step 5 display items (Trophy/Crown/Castle with server-side validation) and Step 6 alignment (circular SVG close button, button flex-centering).
+Signed with the project upload key (cert SHA-256 05:74:4E:56:05:0D:C6:5F:19:53:4C:F1:39:F4:73:D9:A1:CC:66:DE:55:7F:8A:DC:D8:EB:A4:31:E3:15:88:50).
+APK SHA-256 D5115A08A6B501F3FF880FE14F826146135FAC38C30E3660FA84BB37B7885B82
+AAB SHA-256 6A7E214EBD009D1C64A9BEF1D8C6A60E2FF539E5C332CC1EA48A69675139AEE6
+Install over v6 (same package + signing key, higher versionCode) - data preserved. Uninstall any debug build first (different certificate).
+For Play, upload the .aab (Play App Signing re-signs); the APK is for direct/sideload install.
