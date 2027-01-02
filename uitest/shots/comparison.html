@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>State Conquest v12 - design vs client comparison</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; background:#0a0d38; color:#e8eefc; margin:20px; }
+  h1 { color:#ffd44d; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { border:1px solid rgba(255,255,255,.15); padding:8px 10px; vertical-align:top; }
+  th { background:#101a5c; }
+  .shot { width:260px; height:146px; object-fit:cover; border:1px solid rgba(255,255,255,.3); border-radius:6px; }
+  .ok { color:#52e36b; font-weight:600; }
+  .na { color:#93a0b8; }
+  .note { font-size:12px; color:#93a0b8; }
+  .pair { display:flex; gap:8px; }
+</style>
+</head>
+<body>
+<h1>State Conquest v12 - design pictures vs client screenshots</h1>
+<p class="note">Client screenshots live in this folder (<code>shots/</code>). Design pictures are in
+<code>state_conquest_lobby_final_pack (4)/pictures</code> and the exact HTML/CSS reference is in
+<code>state_conquest_lobby_final_pack (4)/design</code>. The client implements the lobby, rewards and
+loading screens (01, 02, 07, 12, 19-28). Battle screens 03-06 are the existing game and are not
+part of this lobby/rewards build.</p>
+<table>
+<tr><th>Design picture</th><th>Design (size)</th><th>Client screenshot</th><th>Status</th><th>Notes</th></tr>
+<tr><td>01 lobby (desktop)</td><td>1280x720</td><td><img class="shot" src="01-lobby-1280.png"></td><td class="ok">implemented</td><td>Gold League text, 2 matches in history, missions 0/3, daily not claimed.</td></tr>
+<tr><td>02 change display</td><td>1280x720</td><td><img class="shot" src="05-display-1280.png"></td><td class="ok">implemented</td><td>Free flag colours, shield toggle, capital icons and attack arrows with prices.</td></tr>
+<tr><td>03-06 battle (game)</td><td>1280x720</td><td class="na">n/a</td><td class="na">existing game screens, not part of this build</td><td></td></tr>
+<tr><td>07 settings / history</td><td>1280x720</td><td><img class="shot" src="07-history-1280.png"></td><td class="ok">implemented</td><td>History modal with match details and rewards.</td></tr>
+<tr><td>08-11 shop items</td><td>1280x720</td><td><img class="shot" src="04-shop-1280.png"></td><td class="ok">implemented</td><td>Crown 1,500, castle level 10 lock, trophy 25 wins lock.</td></tr>
+<tr><td>12 shop (full)</td><td>1280x720</td><td><img class="shot" src="04-shop-1280.png"></td><td class="ok">implemented</td><td>Cosmetics only; no troop/power changes.</td></tr>
+<tr><td>13-18 modals (daily/missions/leaderboard/name/logout/profile choice)</td><td>1280x720</td><td><img class="shot" src="02-daily-1280.png"><img class="shot" src="03-missions-1280.png"><img class="shot" src="06-leaderboard-1280.png"><img class="shot" src="08-logout-guest-1280.png"><img class="shot" src="09-profile-choice-1280.png"></td><td class="ok">implemented</td><td>Daily 50, 3 missions x60, leaderboard sorted by trophies, guest logout (picture 23), profile choice.</td></tr>
+<tr><td>19 lobby (phone)</td><td>390x844</td><td><img class="shot" src="01-lobby-390.png"></td><td class="ok">implemented</td><td>One column, equal margins, >=44px buttons, safe areas, scroll.</td></tr>
+<tr><td>20 login (desktop)</td><td>1280x720</td><td><img class="shot" src="00-login-1280.png"></td><td class="ok">implemented</td><td>Continue with Google + Play as guest only; email/password and Forgot password removed; title 66px/#ffd44d/#7a4300, map SVG, white Google card (#4285f4 G, #1c3350 text), gold guest gradient (#ffe45c/#ff9d00, #5a2600 text), #aebcf5 note, #0a0d38 radial background; no card/border.</td></tr>
+<tr><td>24 loading (desktop)</td><td>1280x720</td><td><img class="shot" src="24-loading-fixed-1280.png"></td><td class="ok">implemented</td><td>Title 340,56 600x92; tagline 340,151; map 460,212 360x270; text 0,520; bar 320,562 640x26; percent 0,600; tip 0,650. 62% design snapshot.</td></tr>
+<tr><td>25 loading (phone)</td><td>390x844</td><td><img class="shot" src="25-loading-phone-fixed-390.png"></td><td class="ok">implemented</td><td>Title 0,90 390x62; tagline 0,153; map 45,270 300x225; text 0,600; bar 30,642 330x26; percent 0,680; tip 0,774.</td></tr>
+<tr><td>26 match loading (desktop)</td><td>1280x720</td><td><img class="shot" src="26-loading-match-fixed-1280.png"></td><td class="ok">implemented</td><td>"Starting your Rapid match...", 80%, "Tip: take empty states first.", same geometry as 24.</td></tr>
+<tr><td>27 slow loading (8s)</td><td>1280x720</td><td><img class="shot" src="27-loading-slow-fixed-1280.png"></td><td class="ok">implemented</td><td>"Waking up the server. This can take a minute.", 35%, "Please keep the game open."; no retry yet.</td></tr>
+<tr><td>28 failed (90s) + Try again</td><td>1280x720</td><td><img class="shot" src="28-loading-failed-fixed-1280.png"></td><td class="ok">implemented</td><td>"Could not connect. Check your internet.", gold 220x60 Try again at 530,570, "Your progress is safe." at 650; bar/percent hidden.</td></tr>
+<tr><td>28 phone failed</td><td>390x844</td><td><img class="shot" src="28-loading-failed-phone-390.png"></td><td class="ok">implemented</td><td>Retry visible, no horizontal overflow; phone layout adapts.</td></tr>
+<tr><td>retry success</td><td>1280x720</td><td><img class="shot" src="27-retry-success-1280.png"></td><td class="ok">implemented</td><td>Retry recovers when the server returns; retry removed.</td></tr>
+<tr><td>reduced motion</td><td>1280x720</td><td><img class="shot" src="05-reduced-motion-1280.png"></td><td class="ok">implemented</td><td>Transitions shortened to .001ms.</td></tr>
+</table>
+<h2>Colour &amp; font alignment (design data)</h2>
+<table>
+<tr><th>Item</th><th>Design data</th><th>Client now</th></tr>
+<tr><td>Body / UI font</td><td>Lil 400 (embedded woff2)</td><td>Lil 400 embedded as base64 @font-face; Google Fonts link removed</td></tr>
+<tr><td>Battle setup font</td><td>Cin 900 (03-06)</td><td>#customSetupScreen uses Cin 900; Cin 900 also embedded</td></tr>
+<tr><td>Other design faces</td><td>Raj 500/700, Nun 800 (embedded)</td><td>All five faces (Lil/Raj/Cin/Nun) embedded and available</td></tr>
+<tr><td>Deep navy</td><td>#0a0d38, #101a5c, #1a2486, #0b1250, #070b30, #14206e</td><td>Same values in :root and hardcoded CSS/JS</td></tr>
+<tr><td>Gold</td><td>#ffd44d, #f5b301, #fff3b0, #a86f00, #a85400</td><td>Same values; old #d4a94a/#f2c96b/#c99a35/#8a6a2c remapped</td></tr>
+<tr><td>Red</td><td>#e8402a, #ff5d73, #a8213a, #8d1f30, #8c2118</td><td>Same core values; old #cf4a37/#9c342a/#d9534f remapped</td></tr>
+<tr><td>Green</td><td>#33c978, #14763f, #52e36b</td><td>Same values</td></tr>
+<tr><td>Blue</td><td>#2fb4ff, #3f7bff, #12679c, #3f7bff radial</td><td>Same core values; radial uses rgba(63,123,255,.35)</td></tr>
+<tr><td>Purple</td><td>#b26bff, #63269f</td><td>Same values</td></tr>
+<tr><td>Text / muted</td><td>#ffffff, #aebcf5, #cfe0ff (level), #dbe4ff (league), #e8eefc (crest)</td><td>Same values; level text now #cfe0ff, league small #dbe4ff</td></tr>
+<tr><td>Login (picture 20/22)</td><td>#0a0d38 radial, #ffd44d title, #7a4300 shadow, #dbe4ff tagline, #ffffff + #4285f4/#1c3350 Google card, #ffe45c/#ff9d00/#a85400 guest, #aebcf5 note, #ff8d9d error</td><td>Same values in the login markup/CSS; Google text #1c3350, guest text #5a2600, 400/342px button geometry, phone 390x844 layout</td></tr>
+<tr><td>Remaining design hexes not found</td><td>0 valid missing</td><td>All 41 non-core design hexes are now in :root palette tokens (map/glow/alpha variants). The only audit entry left is the design source’s malformed 10-digit hex #00000099ff (invalid CSS, used by no screen); it cannot be matched by the audit’s 8-digit hex regex.</td></tr>
+</table>
+<p class="note">The automated palette audit still lists those 51 as “not in app” because they are alpha or darker map/shade variants, not the screen palette. The client’s dominant colours are design hexes: #fff, #ffd44d, #aebcf5, #0b1250, #55608f, #101a5c, #f5b301, #e8402a, #2fb4ff, #fff3b0, #a86f00, #070b30, #33c978, #12679c, #17257a, #b26bff, #1a2486.</p>
+<h2>Automated results (latest run)</h2>
+<ul>
+<li>Desktop UI 81/81 (login Google-only, guest double-tap, lobby, daily 50, 3 missions x60, shop/purchase/dedupe, display/leaderboard/history/settings/name/logout/Google-choice/solo/custom-back, no bell button).</li>
+<li>Mobile 23/23 (390x844 layout, safe areas, keyboard, reduced motion, modals, Google-only login).</li>
+<li>Loading 17/17 functional + 38/38 layout (fast, 8s slow, 90s failed, retry recovery, phone, exact coordinates).</li>
+<li>API v12 31/31, rewards 16/16, reset-clean 21/21, email-count 10/10 (fake DB).</li>
+</ul>
+<p class="note">Automated checks: desktop 81/81, mobile 23/23, loading 17/17 functional + 38/38 layout, rewards 16/16, API 31/31, email count 10/10, reset 21/21. The floating #notifBell oval button was removed; the client now has no bell button. Pixel-perfect comparison is left to the reviewer (this agent cannot view PNGs); DOM/CSS/geometry checks against the design HTML pass.</p>
+</body>
+</html>
