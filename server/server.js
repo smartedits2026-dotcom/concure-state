@@ -856,6 +856,7 @@ function defaultProfile(uid) {
     selectedShield: true,
     selectedCapital: "cap:1",
     selectedArrow: "arrow:1",
+    selectedItem: "flag",
     lastLevelUps: 0,
     lastLevelUpCoins: 0,
     lastLevelUpAt: 0,
@@ -892,6 +893,13 @@ function normalizeProfile(cur, uid) {
   if (typeof out.selectedShield !== "boolean") out.selectedShield = out.items.includes(SHIELD_ITEM);
   if (!out.selectedCapital || !out.items.includes(out.selectedCapital)) out.selectedCapital = out.items.includes("cap:1") ? "cap:1" : null;
   if (!out.selectedArrow || !out.items.includes(out.selectedArrow)) out.selectedArrow = out.items.includes("arrow:1") ? "arrow:1" : null;
+  var selectedItem = String(out.selectedItem || "flag").toLowerCase();
+  if (selectedItem === "shield") { if (!itemOwned(out, "shield")) selectedItem = "flag"; }
+  else if (selectedItem === "trophy") { if (!itemOwned(out, "trophy") && num(out.realWins, 0) < 25) selectedItem = "flag"; }
+  else if (selectedItem === "castle") { if (!itemOwned(out, "castle") && num(out.level, 0) < 10) selectedItem = "flag"; }
+  else if (selectedItem === "crown") { if (!itemOwned(out, "crown")) selectedItem = "flag"; }
+  else if (selectedItem !== "flag") selectedItem = "flag";
+  out.selectedItem = selectedItem;
   out.lastLevelUps = Math.max(0, Math.floor(num(out.lastLevelUps, 0)));
   out.lastLevelUpCoins = Math.max(0, Math.floor(num(out.lastLevelUpCoins, 0)));
   out.lastLevelUpAt = Math.max(0, Math.floor(num(out.lastLevelUpAt, 0)));
@@ -964,8 +972,10 @@ function publicProfile(d) {
       flag: d.selectedFlag || null,
       shield: !!d.selectedShield,
       capital: d.selectedCapital || null,
-      arrow: d.selectedArrow || null
+      arrow: d.selectedArrow || null,
+      item: d.selectedItem || "flag"
     },
+    selectedItem: d.selectedItem || "flag",
     history: Object.values(d.historyByMatch && typeof d.historyByMatch === "object" ? d.historyByMatch : {})
       .concat(Array.isArray(d.history) ? d.history : [])
       .filter((e) => e && e.matchId)
@@ -4013,7 +4023,7 @@ app.post("/api/display", async (req, res) => {
   const uid = await uidFromRequest(req);
   if (!uid) return res.status(401).json({ ok: false, error: "Sign in required." });
   const patch = req.body || {};
-  const allowed = new Set(["selectedFlag", "selectedShield", "selectedCapital", "selectedArrow"]);
+  const allowed = new Set(["selectedFlag", "selectedShield", "selectedCapital", "selectedArrow", "selectedItem"]);
   const clean = {};
   for (const k of allowed) if (patch[k] !== undefined) clean[k] = patch[k];
   try {
@@ -4036,6 +4046,21 @@ app.post("/api/display", async (req, res) => {
       if (clean.selectedArrow !== undefined) {
         if (clean.selectedArrow && !d.items.includes(clean.selectedArrow)) { result = { ok: false, error: "Arrow not owned." }; return d; }
         d.selectedArrow = clean.selectedArrow || null;
+      }
+      if (clean.selectedItem !== undefined) {
+        var itemChoice = String(clean.selectedItem || "flag").toLowerCase();
+        if (itemChoice === "shield") {
+          if (!itemOwned(d, "shield")) { result = { ok: false, error: "Shield not owned." }; return d; }
+        } else if (itemChoice === "trophy") {
+          if (!itemOwned(d, "trophy") && num(d.realWins, 0) < 25) { result = { ok: false, error: "Trophy badge unlocks at 25 real-player wins." }; return d; }
+        } else if (itemChoice === "castle") {
+          if (!itemOwned(d, "castle") && num(d.level, 0) < 10) { result = { ok: false, error: "Castle unlocks at level 10." }; return d; }
+        } else if (itemChoice === "crown") {
+          if (!itemOwned(d, "crown")) { result = { ok: false, error: "Crown not owned." }; return d; }
+        } else if (itemChoice !== "flag") {
+          result = { ok: false, error: "Unknown display item." }; return d;
+        }
+        d.selectedItem = itemChoice;
       }
       d.updatedAt = Date.now();
       result = { ok: true, profile: publicProfile(d) };
@@ -4094,7 +4119,7 @@ app.get("/api/leaderboard", async (req, res) => {
     const list = [];
     snap.forEach((child) => {
       const d = child.val() || {};
-      list.push({ uid: child.key, displayName: d.displayName || "Player", trophies: num(d.trophies, 500), level: num(d.level, 1), wins: num(d.wins, 0) });
+      list.push({ uid: child.key, displayName: d.displayName || "Player", trophies: num(d.trophies, 500), level: num(d.level, 1), wins: num(d.wins, 0), item: d.selectedItem || "flag" });
     });
     list.sort((a, b) => b.trophies - a.trophies);
     res.json({ ok: true, entries: list.slice(0, 100) });
