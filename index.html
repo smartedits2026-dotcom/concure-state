@@ -618,7 +618,8 @@
     box-shadow:0 30px 90px rgba(0,0,0,.75); }
   .sc-modal-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
   .sc-modal-head h2 { margin:0; font-family:'Lil',serif; font-size:26px; color:#ffd44d; }
-  .sc-x { width:44px; height:44px; border-radius:50%; background:rgba(255,255,255,.08); color:#fff; font-size:22px; border:1px solid rgba(255,255,255,.14); cursor:pointer; }
+  .sc-x { width:44px; height:44px; border-radius:50%; background:rgba(255,255,255,.08); color:#fff; border:1px solid rgba(255,255,255,.14); cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; line-height:1; }
+  .sc-btn, .sc-action, .swatch { display:flex; align-items:center; justify-content:center; padding:0; line-height:1; }
   .sc-modal h3 { margin:18px 0 8px; font-family:'Lil',serif; font-size:20px; color:#fff; }
   .sc-modal p { color:#aebcf5; line-height:1.5; font-size:14px; }
   .sc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; }
@@ -7194,7 +7195,7 @@ function releaseMyStates(st) {
       '</div>' +
       '<div id="scModal" class="sc-modal" hidden>' +
         '<div class="sc-modal-card" role="dialog" aria-modal="true">' +
-          '<div class="sc-modal-head"><h2 id="scModalTitle"></h2><button class="sc-x" id="scModalClose" aria-label="Close">×</button></div>' +
+          '<div class="sc-modal-head"><h2 id="scModalTitle"></h2><button class="sc-x" id="scModalClose" aria-label="Close"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>' +
           '<div id="scModalBody"></div>' +
         '</div>' +
       '</div>' +
